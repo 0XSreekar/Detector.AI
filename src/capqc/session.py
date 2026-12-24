@@ -25,6 +25,7 @@ class BoxSession:
         self.capacitors_read = 0
         self._capacitor_reds: List[str] = []
         self._capacitor_ambers = 0
+        self._interrupted = False
         self._count: Optional[CountResult] = None
 
     def add_capacitor(self, read: CapacitorRead) -> Tuple[Status, str]:
@@ -51,6 +52,11 @@ class BoxSession:
         if self._count is None or result.status is not Status.AMBER:
             self._count = result
 
+    def interrupt(self) -> None:
+        """The video stopped: items may have passed unseen, so this box cannot be Green."""
+        self._count = None
+        self._interrupted = True
+
     def clear_count(self) -> None:
         self._count = None
 
@@ -67,7 +73,7 @@ class BoxSession:
         if self._count is None:
             return None
         reds = list(self._capacitor_reds)
-        ambers: List[str] = []
+        ambers: List[str] = ["The video stopped during this box"] if self._interrupted else []
         self._judge_capacitors(ambers)
         self._judge_count(self._count, reds, ambers)
         self._judge_label(label, reds, ambers)

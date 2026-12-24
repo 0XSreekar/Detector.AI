@@ -23,6 +23,11 @@ _COLOURS = {  # BGR
 }
 _BOXES = (Scene.OPEN_BOX, Scene.CLOSED_BOX)
 _BELT = (Scene.EMPTY, Scene.CAPACITOR)
+_WAITING = {
+    Scene.CAPACITOR: "Reading the capacitor",
+    Scene.OPEN_BOX: "Counting",
+    Scene.CLOSED_BOX: "Reading the sticker",
+}
 _RETRY_SECONDS = 3.0
 
 
@@ -99,6 +104,22 @@ class Pipeline:
             self._belt_seen = False
         self._scene = scene
         self._state.update(scene=scene)
+        if scene is not Scene.EMPTY:  # the last result belongs to the last item, never to this one
+            self._state.update(verdict=None, label=None)
+            self._show_waiting(_WAITING[scene])
+
+    def _show_waiting(self, message: str) -> None:
+        reds = self.session.capacitor_reds
+        self._state.update(status=Status.RED if reds else Status.NONE, message=". ".join([*reds, message]))
+
+    def interrupted(self) -> None:
+        """The video stopped and has started again."""
+        self.session.interrupt()
+        self._scenes.reset()
+        self._capacitors.reset()
+        self._scene, self._belt_seen = Scene.EMPTY, True
+        self._state.update(scene=Scene.EMPTY, count=None, label=None, verdict=None)
+        self._show_waiting("The video stopped. This box must be checked by hand")
 
     def _read_capacitors(self, frame: Frame):
         for read in self._capacitors.update(frame) or []:
@@ -177,12 +198,17 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
     state.update(message="Loading the reading models")
     pipeline = build(cfg, state)
     model_error = state.snapshot()["error"]
+    started = False
     while not stop.is_set():
         try:
             video = open_source(source, cfg)
             try:
-                state.update(message="Ready")
+                if started:
+                    pipeline.interrupted()
+                else:
+                    state.update(message="Ready")
                 for frame in video.frames():
+                    started = True
                     state.update(error=model_error)
                     pipeline.step(frame)
                     if stop.is_set():

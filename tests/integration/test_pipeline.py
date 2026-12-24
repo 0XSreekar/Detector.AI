@@ -126,3 +126,21 @@ def test_uncounted_box_does_not_hide_a_red_capacitor():
     line.show(box(WHITE))
     shown = line.state.snapshot()
     assert shown["status"] == "RED" and "Wrong type" in shown["message"] and "not counted" in shown["message"]
+
+
+@pytest.mark.parametrize("image", [box(BROWN), box(WHITE)])
+def test_old_green_leaves_when_the_next_box_comes(image):
+    line = Line()
+    assert line.box([cap()], count(), label())["status"] == "GREEN"
+    line.show(image)
+    assert line.state.snapshot()["status"] == "NONE" and line.state.snapshot()["verdict"] is None
+
+
+def test_box_is_not_green_after_the_video_stopped():
+    line = Line()
+    line.caps.queue = [[cap()]]
+    line.show(belt())
+    line.pipe.interrupted()
+    snapshot = line.box([cap()], count(), label())
+    assert snapshot["verdict"]["status"] == "AMBER"
+    assert line.box([cap()], count(), label())["verdict"]["status"] == "GREEN"  # only that one box
