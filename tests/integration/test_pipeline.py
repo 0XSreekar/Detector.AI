@@ -99,3 +99,11 @@ def test_video_frame_is_a_jpeg():
     line = Line()
     line.show(belt(), 1)
     assert line.state.frame()[:2] == b"\xff\xd8"
+
+
+def test_wrong_type_is_red_on_its_own_tile():
+    line = Line()
+    line.caps.queue = [[cap("2.50")], [cap("2.00")]]
+    line.show(belt())
+    shown = line.state.snapshot()["last_capacitor"]
+    assert (shown["rating"], shown["status"]) == ("2.00", "RED")

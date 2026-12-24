@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import threading
 import time
@@ -96,8 +97,9 @@ class Pipeline:
             if self.session.capacitors_read == 0:  # first of a new run: clear the finished box
                 self._state.update(verdict=None, label=None)
             status, reason = self.session.add_capacitor(read)
+            judged = dataclasses.replace(read, status=status, reason=reason)  # against the run, not alone
             self._state.update(
-                last_capacitor=read, status=status, message=reason, count=None,
+                last_capacitor=judged, status=status, message=reason, count=None,
                 run_rating=self.session.run_rating, capacitors_read=self.session.capacitors_read)
         return self._capacitors.overlays()
 
