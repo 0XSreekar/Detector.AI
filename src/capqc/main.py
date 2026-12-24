@@ -1,0 +1,225 @@
+"""Starts everything: python -m capqc.main --source phone"""
+from __future__ import annotations
+
+import argparse
+import logging
+import threading
+import time
+from typing import Iterable, Optional
+
+import cv2
+import numpy as np
+
+from capqc.config import load_config
+from capqc.contracts import AppState, Frame, ModelMissing, Overlay, Scene, SourceError, Status
+from capqc.scene import SceneDetector
+from capqc.session import BoxSession
+
+log = logging.getLogger("capqc")
+_COLOURS = {  # BGR
+    Status.GREEN: (80, 200, 60), Status.RED: (60, 60, 230),
+    Status.AMBER: (0, 180, 255), Status.NONE: (220, 220, 220),
+}
+_BOXES = (Scene.OPEN_BOX, Scene.CLOSED_BOX)
+_RETRY_SECONDS = 3.0
+
+
+def draw(image: np.ndarray, overlays: Iterable[Overlay], width: int) -> np.ndarray:
+    """A smaller copy of the frame with the overlays on it."""
+    scale = min(1.0, width / image.shape[1])
+    out = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    for item in overlays:
+        colour = _COLOURS[item.status]
+        points = [(round(x * scale), round(y * scale)) for x, y in item.points]
+        if item.kind == "circle":
+            cv2.circle(out, points[0], max(2, round(item.radius * scale)), colour, 2, cv2.LINE_AA)
+        elif item.kind == "polygon":
+            cv2.polylines(out, [np.array(points, np.int32)], True, colour, 2, cv2.LINE_AA)
+        if item.text:
+            cv2.putText(out, item.text, points[0], cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
+            cv2.putText(out, item.text, points[0], cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, 2, cv2.LINE_AA)
+    return out
+
+
+class Pipeline:
+    """One frame in, the shared state updated. The readers are passed in, so tests can replace them."""
+
+    def __init__(self, cfg: dict, state: AppState, capacitors, counter, stickers) -> None:
+        self._cfg, self._state = cfg, state
+        self._capacitors, self._counter, self._stickers = capacitors, counter, stickers
+        self._scenes = SceneDetector(cfg)
+        self.session = BoxSession(cfg)
+        self._scene = Scene.EMPTY
+        self._belt_seen = True
+        self._label_done = False
+        self._fps = 0.0
+        self._last_time: Optional[float] = None
+
+    def step(self, frame: Frame) -> None:
+        scene = self._scenes.update(frame.image)
+        if scene is not self._scene:
+            self._enter(scene)
+        overlays = []
+        # Read only when this frame itself is clear, not while an item is half in view.
+        if self._scenes.clear_view:
+            if scene in (Scene.EMPTY, Scene.CAPACITOR):
+                overlays = self._read_capacitors(frame)
+            elif scene is Scene.OPEN_BOX:
+                overlays = self._count_lids(frame)
+            else:
+                overlays = self._read_sticker(frame)
+        elif scene in _BOXES or scene is Scene.EMPTY:
+            overlays = [Overlay("text", ((40, 80),), Status.NONE, "Item is not fully in view")]
+        self._publish(frame, overlays)
+
+    def _enter(self, scene: Scene) -> None:
+        if scene in (Scene.EMPTY, Scene.CAPACITOR):
+            self._belt_seen = True
+            if self._scene in _BOXES:
+                self._capacitors.reset()
+        elif scene is Scene.OPEN_BOX:
+            if self._counter:
+                self._counter.reset()
+            if self._belt_seen:  # a box that has just arrived, not the same one after a flicker
+                self.session.clear_count()
+                self._state.update(count=None)
+                self._belt_seen = False
+        else:
+            self._stickers.reset()
+            self._label_done = False
+            self._belt_seen = False
+        self._scene = scene
+        self._state.update(scene=scene)
+
+    def _read_capacitors(self, frame: Frame):
+        for read in self._capacitors.update(frame) or []:
+            if self.session.capacitors_read == 0:  # first of a new run: clear the finished box
+                self._state.update(verdict=None, label=None)
+            status, reason = self.session.add_capacitor(read)
+            self._state.update(
+                last_capacitor=read, status=status, message=reason, count=None,
+                run_rating=self.session.run_rating, capacitors_read=self.session.capacitors_read)
+        return self._capacitors.overlays()
+
+    def _count_lids(self, frame: Frame):
+        if self._counter is None:
+            self._state.update(status=Status.AMBER, message="Counting model not trained")
+            return []
+        result = self._counter.update(frame)
+        if result is not None:
+            self.session.add_count(result)
+            kept = self.session.count
+            self._state.update(count=kept, status=kept.status, message=kept.reason)
+        return self._counter.overlays()
+
+    def _read_sticker(self, frame: Frame):
+        if self._label_done:
+            return self._stickers.overlays()
+        label = self._stickers.update(frame)
+        if label is not None:
+            self._label_done = True
+            verdict = self.session.add_label(label)
+            if verdict is None:
+                self._state.update(
+                    label=label, status=Status.AMBER,
+                    message="Box was not counted. Show the open box, then the closed box")
+            else:
+                self._state.add_verdict(verdict)
+                self._state.update(
+                    label=label, verdict=verdict, status=verdict.status,
+                    message=". ".join(verdict.reasons), run_rating=None, capacitors_read=0)
+        return self._stickers.overlays()
+
+    def _publish(self, frame: Frame, overlays) -> None:
+        picture = draw(frame.image, overlays, self._cfg["web"]["video_width"])
+        ok, jpeg = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ok:
+            self._state.set_frame(jpeg.tobytes())
+        now = time.monotonic()
+        if self._last_time is not None and now > self._last_time:
+            self._fps = 0.9 * self._fps + 0.1 / (now - self._last_time)
+        self._last_time = now
+        self._state.update(fps=round(self._fps, 1))
+
+
+def build(cfg: dict, state: AppState) -> Pipeline:
+    from capqc.capacitor_reader import CapacitorReader
+    from capqc.lid_counter import LidCounter
+    from capqc.ocr_engine import BackupReader, PrimaryReader
+    from capqc.sticker_reader import StickerReader
+
+    primary, backup = PrimaryReader(), BackupReader()
+    try:
+        counter = LidCounter(cfg)
+    except ModelMissing as error:
+        log.warning("%s", error)
+        counter = None
+        state.update(error=str(error))
+    return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup), counter, StickerReader(cfg, primary, backup))
+
+
+def run(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
+    from capqc.capture import open_source
+
+    state.update(message="Loading the reading models")
+    pipeline = build(cfg, state)
+    model_error = state.snapshot()["error"]
+    while not stop.is_set():
+        try:
+            video = open_source(source, cfg)
+            try:
+                state.update(message="Ready")
+                for frame in video.frames():
+                    state.update(error=model_error)
+                    pipeline.step(frame)
+                    if stop.is_set():
+                        return
+            finally:
+                video.close()
+            if source != "phone":
+                state.update(message="The video has ended")
+                return
+            raise SourceError("The phone video has stopped")
+        except SourceError as error:
+            log.error("%s", error)
+            state.update(error=str(error), status=Status.NONE)
+            if source != "phone":
+                return
+            stop.wait(_RETRY_SECONDS)
+
+
+def _guarded(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
+    try:
+        run(cfg, state, source, stop)
+    except Exception as error:  # a silent dead thread would leave an old Green on the screen
+        log.exception("The app has stopped")
+        state.update(error=f"The app has stopped: {error}", status=Status.NONE)
+
+
+def main() -> None:
+    import uvicorn
+    from capqc.web import create_app
+
+    parser = argparse.ArgumentParser(description="Capacitor QC, live")
+    parser.add_argument("--config", help="settings file, default config/config.yaml")
+    parser.add_argument("--source", help='"phone", or a video or image file. Default: capture.source')
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    cfg = load_config(args.config)
+    state = AppState()
+    stop = threading.Event()
+    worker = threading.Thread(
+        target=_guarded, args=(cfg, state, args.source or cfg["capture"]["source"], stop), daemon=True)
+    worker.start()
+    print(f"Open http://{cfg['web']['host']}:{cfg['web']['port']} in the browser. Ctrl+C stops.")
+    try:
+        uvicorn.run(create_app(state), host=cfg["web"]["host"], port=cfg["web"]["port"],
+                    log_level="warning", timeout_graceful_shutdown=2)
+    finally:
+        stop.set()
+        worker.join(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

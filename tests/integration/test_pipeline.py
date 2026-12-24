@@ -1,0 +1,101 @@
+"""The joined app with fake readers: every case of the table in TESTING.md."""
+import cv2
+import pytest
+from helpers import NO_STICKER, cap, count, label
+from test_scene import BROWN, WHITE, belt, box
+
+from capqc.config import load_config
+from capqc.contracts import AppState, Frame, Status
+from capqc.main import Pipeline
+
+G, R, A = Status.GREEN, Status.RED, Status.AMBER
+
+
+class Fake:
+    """Gives its queued results, one for each frame it is shown."""
+
+    def __init__(self):
+        self.queue, self.resets = [], 0
+
+    def update(self, frame):
+        return self.queue.pop(0) if self.queue else None
+
+    def overlays(self):
+        return []
+
+    def reset(self):
+        self.resets += 1
+
+
+class Line:
+    def __init__(self, counter=True):
+        self.caps, self.lids, self.sticker = Fake(), Fake(), Fake()
+        self.state = AppState()
+        self.pipe = Pipeline(load_config(), self.state, self.caps, self.lids if counter else None, self.sticker)
+        self.index = 0
+
+    def show(self, image, times=8):
+        for _ in range(times):
+            self.pipe.step(Frame(image, self.index, self.index / 30))
+            self.index += 1
+
+    def box(self, caps, counted, sticker):
+        self.caps.queue = [[c] for c in caps]
+        self.show(belt(), 8 + len(caps))
+        self.lids.queue = [counted]
+        self.show(box(BROWN))
+        self.show(belt())
+        self.sticker.queue = [sticker]
+        self.show(box(WHITE))
+        self.show(belt())
+        return self.state.snapshot()
+
+
+@pytest.mark.parametrize("caps,counted,sticker,expected", [
+    ([cap()] * 2, count(), label(), G),
+    ([cap()], count(49), label(), R),
+    ([cap()], count(49, A, "Move the wires", hidden=[(0, 0)]), label(), A),
+    ([cap(), cap("2.00")], count(), label(), R),
+    ([cap()], count(), label("2.00"), R),
+    ([cap()], count(), label("2.50", 40), R),
+    ([cap()], count(), NO_STICKER, R),
+    ([cap(), cap(None, A, "Print unclear")], count(), label(), A),
+    ([], count(), label(), A),
+])
+def test_table(caps, counted, sticker, expected):
+    line = Line()
+    assert line.box(caps, counted, sticker)["verdict"]["status"] == expected.value
+    assert len(line.state.log()) == 1
+
+
+def test_two_boxes_in_a_row():
+    line = Line()
+    line.box([cap("2.50")], count(), label("2.50"))
+    line.box([cap("4.00")], count(), label("4.00"))
+    assert [(v["status"], v["rating"]) for v in line.state.log()] == [("GREEN", "4.00"), ("GREEN", "2.50")]
+
+
+def test_second_box_does_not_use_the_first_count():
+    line = Line()
+    line.caps.queue = [[cap()]]
+    line.show(belt())
+    line.lids.queue = [count()]
+    line.show(box(BROWN))
+    line.show(belt())  # box 1 leaves without a sticker check
+    line.show(box(BROWN))  # box 2, no result from the counter
+    line.sticker.queue = [label()]
+    line.show(box(WHITE))
+    assert line.state.log() == []
+    assert line.state.snapshot()["status"] != "GREEN"
+
+
+def test_no_counting_model_never_ends_green():
+    line = Line(counter=False)
+    assert line.box([cap()], count(), label())["status"] == "AMBER"
+    assert line.state.log() == []
+
+
+def test_video_frame_is_a_jpeg():
+    line = Line()
+    line.show(belt(), 1)
+    assert line.state.frame()[:2] == b"\xff\xd8"
