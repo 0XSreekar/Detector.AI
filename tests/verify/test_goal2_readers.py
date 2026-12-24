@@ -62,3 +62,21 @@ def test_second_sticker_upside_down_with_another_rating_is_not_green(readers):
     reader = StickerReader(cfg, primary, backup)
     label = next(r for i in range(10) if (r := reader.update(Frame(image, i, i / 30))))
     assert label.status is not Status.GREEN, label
+
+
+def test_capacitor_in_dimmer_light_is_not_passed_over_in_silence(readers):
+    cfg, primary, backup, finder = readers
+    image = (photo("belt_2.50.jpg") * 0.65).astype(np.uint8)  # body brightness about 133, white_min_value is 150
+    reader = CapacitorReader(cfg, primary, backup, finder)
+    results = [r for i in range(14) for r in reader.update(Frame(image, i, i / 30))]
+    assert results, "no result and no AMBER: the capacitor was not seen"
+
+
+def test_one_light_bar_in_a_sticker_digit_does_not_give_another_green_rating(readers):
+    cfg, primary, backup, _ = readers
+    image = photo("sticker_2.50_qty50.jpg")
+    paper = tuple(int(v) for v in np.median(image[560:575, 1300:1450].reshape(-1, 3), 0))
+    cv2.rectangle(image, (1199, 592), (1213, 620), paper, -1)
+    reader = StickerReader(cfg, primary, backup)
+    label = next(r for i in range(14) if (r := reader.update(Frame(image, i, i / 30))))
+    assert not (label.status is Status.GREEN and label.rating_value != Decimal("2.50")), label
