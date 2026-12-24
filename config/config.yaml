@@ -46,7 +46,7 @@ sticker:
   frames: 5
   agree: 4
   min_confidence: 0.80
-  no_sticker_frames: 15
+  no_sticker_frames: 5
 
 scene:
   work_width: 640

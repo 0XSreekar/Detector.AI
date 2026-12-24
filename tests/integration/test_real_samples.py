@@ -96,3 +96,10 @@ def test_box_without_sticker_is_red(readers):
     verdict = line.finish(PLAIN_BOX)["verdict"]
     assert verdict["status"] == "RED"
     assert "No sticker" in verdict["reasons"]
+
+
+def test_unread_capacitor_just_before_the_box_is_not_forgotten(readers):
+    line = Line(readers)
+    line.capacitor("2.50")
+    line.show(photo("belt_2.00.jpg"), 2)  # too short to read, then the box comes at once
+    assert line.finish()["verdict"]["status"] != "GREEN"

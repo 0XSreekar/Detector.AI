@@ -107,3 +107,12 @@ def test_wrong_type_is_red_on_its_own_tile():
     line.show(belt())
     shown = line.state.snapshot()["last_capacitor"]
     assert (shown["rating"], shown["status"]) == ("2.00", "RED")
+
+
+def test_arriving_box_is_not_shown_to_the_capacitor_reader():
+    line = Line()
+    line.show(belt())
+    shown = []
+    line.caps.update = lambda frame: shown.append(frame.image.max()) or []
+    line.show(box(WHITE))
+    assert max(shown, default=0) == 0  # only the empty frames that report a lost capacitor

@@ -22,6 +22,7 @@ _COLOURS = {  # BGR
     Status.AMBER: (0, 180, 255), Status.NONE: (220, 220, 220),
 }
 _BOXES = (Scene.OPEN_BOX, Scene.CLOSED_BOX)
+_BELT = (Scene.EMPTY, Scene.CAPACITOR)
 _RETRY_SECONDS = 3.0
 
 
@@ -59,22 +60,29 @@ class Pipeline:
     def step(self, frame: Frame) -> None:
         scene = self._scenes.update(frame.image)
         if scene is not self._scene:
+            if scene in _BOXES and self._scene not in _BOXES:
+                self._flush_capacitors(frame)
             self._enter(scene)
         overlays = []
-        # Read only when this frame itself is clear, not while an item is half in view.
-        if self._scenes.clear_view:
-            if scene in (Scene.EMPTY, Scene.CAPACITOR):
-                overlays = self._read_capacitors(frame)
-            elif scene is Scene.OPEN_BOX:
-                overlays = self._count_lids(frame)
-            else:
-                overlays = self._read_sticker(frame)
-        elif scene in _BOXES or scene is Scene.EMPTY:
+        # A frame is read only when it shows the settled scene itself. While a box arrives the scene
+        # is still the old one, and a white box has the shape of a capacitor.
+        seen = self._scenes.seen
+        if seen in _BOXES and seen is scene:
+            overlays = self._count_lids(frame) if scene is Scene.OPEN_BOX else self._read_sticker(frame)
+        elif seen in _BELT and scene in _BELT:
+            overlays = self._read_capacitors(frame)
+        elif seen is None:
             overlays = [Overlay("text", ((40, 80),), Status.NONE, "Item is not fully in view")]
         self._publish(frame, overlays)
 
+    def _flush_capacitors(self, frame: Frame) -> None:
+        """A box is here: report a capacitor that left unread, so it cannot be forgotten."""
+        nothing = dataclasses.replace(frame, image=np.zeros_like(frame.image))
+        for _ in range(self._cfg["capacitor"]["lost_after_frames"] + 1):
+            self._read_capacitors(nothing)
+
     def _enter(self, scene: Scene) -> None:
-        if scene in (Scene.EMPTY, Scene.CAPACITOR):
+        if scene in _BELT:
             self._belt_seen = True
             if self._scene in _BOXES:
                 self._capacitors.reset()
@@ -150,7 +158,9 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     from capqc.ocr_engine import BackupReader, PrimaryReader
     from capqc.sticker_reader import StickerReader
 
-    primary, backup = PrimaryReader(), BackupReader()
+    primary, backup = PrimaryReader(cfg["capacitor"]["reader"]), BackupReader()
+    # The backup loads on its first read. Done here, or the first unclear capacitor stops the app for 1 to 2 s.
+    backup.read_line(np.full((48, 320, 3), 255, np.uint8))
     try:
         counter = LidCounter(cfg)
     except ModelMissing as error:

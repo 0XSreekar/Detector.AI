@@ -16,7 +16,7 @@ _EDGE_SHARE = 0.02  # share of the picture border a closed box may touch
 
 
 class SceneDetector:
-    """`update` returns the settled scene. `clear_view` is False while something is half in view."""
+    """`update` returns the settled scene. `seen` is what the last frame alone shows, None if half in view."""
 
     def __init__(self, cfg: dict) -> None:
         self._cfg = cfg["scene"]
@@ -28,11 +28,10 @@ class SceneDetector:
         self._scene = Scene.EMPTY
         self._candidate: Optional[Scene] = None
         self._streak = 0
-        self.clear_view = True
+        self.seen: Optional[Scene] = Scene.EMPTY
 
     def update(self, image: np.ndarray) -> Scene:
-        seen = self.look(image)
-        self.clear_view = seen is not None
+        seen = self.seen = self.look(image)
         if seen is None or seen == self._scene:
             self._candidate, self._streak = None, 0
             return self._scene
