@@ -116,3 +116,13 @@ def test_arriving_box_is_not_shown_to_the_capacitor_reader():
     line.caps.update = lambda frame: shown.append(frame.image.max()) or []
     line.show(box(WHITE))
     assert max(shown, default=0) == 0  # only the empty frames that report a lost capacitor
+
+
+def test_uncounted_box_does_not_hide_a_red_capacitor():
+    line = Line()
+    line.caps.queue = [[cap("2.50")], [cap("2.00")]]
+    line.show(belt())
+    line.sticker.queue = [label()]
+    line.show(box(WHITE))
+    shown = line.state.snapshot()
+    assert shown["status"] == "RED" and "Wrong type" in shown["message"] and "not counted" in shown["message"]

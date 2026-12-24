@@ -55,6 +55,10 @@ class BoxSession:
         self._count = None
 
     @property
+    def capacitor_reds(self) -> Tuple[str, ...]:
+        return tuple(self._capacitor_reds)
+
+    @property
     def count(self) -> Optional[CountResult]:
         return self._count
 

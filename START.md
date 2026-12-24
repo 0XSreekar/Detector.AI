@@ -66,6 +66,19 @@ python scripts/demo_count.py --sample 5 --source phone
 
 The first line plays a video. The second is live from the phone.
 
+## Step 6: run the full app
+
+```bash
+cd ~/Downloads/qc-opus
+PYTHONPATH=src ../qc-venv/bin/python -m capqc.main --source phone
+```
+
+Then open http://127.0.0.1:8000 in the browser. A video file works in place of `phone`. `Ctrl+C` stops the app.
+
+Without `models/lids.pt`, or with a sample model that knows only `lid`, the app reads capacitors and stickers but does not count, so no box can pass.
+
+Keep loose capacitors off the belt beside the box. Leave a gap between capacitors, because two that touch cannot be read.
+
 ## If something stops
 
 | Problem | Do this |

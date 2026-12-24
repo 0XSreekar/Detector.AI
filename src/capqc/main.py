@@ -130,9 +130,10 @@ class Pipeline:
             self._label_done = True
             verdict = self.session.add_label(label)
             if verdict is None:
+                reds = self.session.capacitor_reds
                 self._state.update(
-                    label=label, status=Status.AMBER,
-                    message="Box was not counted. Show the open box, then the closed box")
+                    label=label, status=Status.RED if reds else Status.AMBER,
+                    message=". ".join([*reds, "Box was not counted. Show the open box, then the closed box"]))
             else:
                 self._state.add_verdict(verdict)
                 self._state.update(
