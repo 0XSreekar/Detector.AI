@@ -291,9 +291,36 @@ def _copy_split(
     return counts, missing_labels
 
 
+def _validate_output_dir(input_dir: Path, output_dir: Path) -> None:
+    """Refuse output directories that would collide with or delete input data."""
+    resolved_input = input_dir.resolve()
+    resolved_output = output_dir.resolve()
+    input_images = (resolved_input / "images").resolve()
+    input_labels = (resolved_input / "labels").resolve()
+
+    if resolved_output == resolved_input:
+        raise ValueError(
+            f"Output directory must not be the same as input directory: {resolved_output}"
+        )
+    if resolved_input.is_relative_to(resolved_output):
+        raise ValueError(
+            f"Output directory ({resolved_output}) must not contain input directory ({resolved_input})"
+        )
+    if resolved_output.is_relative_to(input_images):
+        raise ValueError(
+            f"Output directory ({resolved_output}) must not lie inside input images folder ({input_images})"
+        )
+    if resolved_output.is_relative_to(input_labels):
+        raise ValueError(
+            f"Output directory ({resolved_output}) must not lie inside input labels folder ({input_labels})"
+        )
+
+
 def run(args: argparse.Namespace) -> dict:
     input_dir = Path(args.input)
     output_dir = Path(args.output)
+
+    _validate_output_dir(input_dir, output_dir)
 
     if output_dir.exists() and any(output_dir.iterdir()) and not args.overwrite:
         raise FileExistsError(
@@ -301,6 +328,12 @@ def run(args: argparse.Namespace) -> dict:
         )
 
     pairs = _discover_pairs(input_dir)
+    labeled_count = sum(1 for _, lbl in pairs if lbl is not None)
+    if labeled_count == 0:
+        raise RuntimeError(
+            f"No label files found for any of the {len(pairs)} image(s) in: {input_dir}. "
+            "Expected matching .txt YOLO label files in labels/ or alongside the images."
+        )
     manifest_path = Path(args.manifest) if args.manifest else input_dir / "manifest.csv"
     manifest_map = _load_manifest(manifest_path)
     group_regex = re.compile(args.group_regex) if args.group_regex else None
@@ -369,8 +402,9 @@ def run(args: argparse.Namespace) -> dict:
     print(f"Classes: {data_cfg['names']}")
     if missing_labels:
         print(
-            f"Note: {missing_labels} image(s) had no .txt label file and were written with empty labels "
-            "(background / 0 objects)."
+            f"Warning: {missing_labels} image(s) had no .txt label file and were written with empty labels "
+            "(background / 0 objects).",
+            file=sys.stderr,
         )
     print(f"Wrote {data_yaml_path}")
     return summary

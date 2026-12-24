@@ -2,33 +2,45 @@
 State: ready for review
 
 ## Done
-Implemented Goal 1 (counting sample) and fixed the two defects Opus found when testing Goal 1 for real, touching only Antigravity-owned files:
+Updated `_deduplicate_same_class()` in [lid_counter.py](file:///Users/guts/Downloads/qc-antigravity/src/capqc/lid_counter.py#L109-L131) so it still keeps the highest-confidence detection among overlapping same-class duplicates, while returning the kept detections in the original order the detector gave them (fixing the ordering failure in `test_overlays_and_reset` without modifying the test).
 
-### Earlier Goal 1 work
-- [extract_frames.py](file:///Users/guts/Downloads/qc-antigravity/scripts/extract_frames.py): Extracts sharp, visually distinct full-resolution frames (Laplacian variance + low-res grayscale MAD diversity), reads sequentially on pass 2 for H.265/HEVC index accuracy, supports `--exclude` and `--overwrite` protection, writes `{video_stem}_f{frame_idx:06d}.{ext}` and `manifest.csv`. Finds `src/` itself.
-- [split_dataset.py](file:///Users/guts/Downloads/qc-antigravity/scripts/split_dataset.py): Splits YOLO datasets strictly by video ID (via `manifest.csv` when present, or filename suffix stripping including Label Studio hex UUID prefixes), supports `--test-videos` pinning, enforces zero video leakage and at least 2 videos, handles empty-box images with missing `.txt` label files as empty background labels, writes `data.yaml` and `split_summary.json`, and protects existing outputs unless `--overwrite` is passed. Finds `src/` itself.
-- [train_lids.py](file:///Users/guts/Downloads/qc-antigravity/scripts/train_lids.py): Trains YOLO26s (`yolo26s.pt`) at `cfg["lids"]["image_size"]` (1280) with `auto` device selection (CUDA -> MPS -> CPU), minimal colour jitter (`hsv_h=0.0`, `hsv_s=0.1`, `hsv_v=0.15`), and no `mosaic`/`mixup`/`copy_paste`. Refuses to overwrite an existing output model without `--overwrite`, then copies `weights/best.pt` to `cfg["lids"]["model"]` (`models/lids.pt`). Finds `src/` itself.
-- [lid_counter.py](file:///Users/guts/Downloads/qc-antigravity/src/capqc/lid_counter.py): Implements `YoloLidDetector` and `LidCounter(cfg, detector=None, sample=None)` following `INTERFACES.md`. Goal 1 sample mode performs sliding-window voting (`agree` out of `frames`); full slot-grid mode raises `NotImplementedError` until Goal 2. Never invents a count.
-- [demo_count.py](file:///Users/guts/Downloads/qc-antigravity/scripts/demo_count.py): Live counting demo supporting `--source <video>` and `--source phone` (lazy import of `capqc.capture.open_source`). Finds `src/` itself.
+Previously completed in this round (all 6 defects reported by the verifier and Opus, modifying only Antigravity-owned files):
 
-### Defect fixes in this turn
-1. [lid_counter.py](file:///Users/guts/Downloads/qc-antigravity/src/capqc/lid_counter.py): Added `_choose_device()` to pick `'mps'` if `torch.backends.mps.is_available()`, else `'0'` (CUDA device 0) if `torch.cuda.is_available()`, else `'cpu'`. Stored once as `self._device` in `YoloLidDetector.__init__` and passed `device=self._device` to `self._model.predict(...)`.
-2. [extract_frames.py](file:///Users/guts/Downloads/qc-antigravity/scripts/extract_frames.py): Added `_threshold_steps()` and `_select_candidates_with_threshold()` (keeping `_select_candidates()` as a wrapper). When Pass 1 at `--diff-threshold` yields fewer than the video's target, it relaxes the threshold step by step down to `0.0`, selecting unused sharp frames spread farthest in time (frame index) from already chosen frames (breaking ties by sharpness) and never picking a frame index twice. Prints a `WARNING:` with exact counts to `stderr` whenever a video misses its target (both in `extract_from_video` and as an overall summary in `run`), and prints an informational line when the threshold was relaxed to meet the target.
-3. Added unit tests in [test_lid_counter.py](file:///Users/guts/Downloads/qc-antigravity/tests/antigravity/test_lid_counter.py) (`test_yolo_detector_selects_device_once_and_passes_to_predict`) and [test_scripts.py](file:///Users/guts/Downloads/qc-antigravity/tests/antigravity/test_scripts.py) (`test_extract_frames_relaxes_threshold_for_slowly_moving_videos`, `test_extract_frames_warns_when_target_missed`).
+1. [lid_counter.py](file:///Users/guts/Downloads/qc-antigravity/src/capqc/lid_counter.py):
+   - Added `_deduplicate_same_class()` and called it once in `LidCounter.update()` before both sample mode and 50-slot mode: detections of the same class whose centres are closer than one lid radius (`max(r1, r2)`) are collapsed to the highest-confidence detection, while touching neighbouring lids (~2 radii apart) stay separate.
+   - Added `_collapse_close_points()` for `fit_grid()` input only, keeping both `lid` and `empty_slot` intact for `assign()` so a slot with both classes is always marked `hidden` (never `filled` and never `missing`) even with many conflicting slots.
+   - Updated `overlays()` so conflicted/hidden `empty_slot` detections never draw a misleading `RED "empty"` circle.
+
+2. [split_dataset.py](file:///Users/guts/Downloads/qc-antigravity/scripts/split_dataset.py):
+   - Added `_validate_output_dir()` at the start of `run()`, comparing resolved paths (catching symlinks and relative paths) and refusing before any deletion when the output folder is the input folder, contains it, or lies inside its `images/` or `labels/` folder.
+   - Refuses with a clear error and non-zero exit when no image in the input folder has a matching `.txt` label file. Partial missing labels remain allowed with a `Warning:` to `stderr` giving the count.
+
+3. [extract_frames.py](file:///Users/guts/Downloads/qc-antigravity/scripts/extract_frames.py) and [prelabel.py](file:///Users/guts/Downloads/qc-antigravity/scripts/prelabel.py):
+   - `extract_frames.py`: added `_load_manifest_files()` so `--overwrite` deletes only regular non-symlink files listed in `manifest.csv` directly inside the output directory (plus `manifest.csv` itself), leaving unrelated `.jpg`/`.png` files untouched.
+   - `prelabel.py`: records `"preview"` paths in `prelabel_summary.json` when `--save-previews` is used; checks `prelabel_summary.json` on `--overwrite` and refuses to overwrite any existing label or preview file not listed in the manifest (and never deletes unrelated files).
+
+4. [demo_count.py](file:///Users/guts/Downloads/qc-antigravity/scripts/demo_count.py):
+   - Added `format_final_summary()` and prints the last settled result (`status`, `count / expected`, `reason`) or `"No result: only N frames were processed"` when the demo exits.
+   - Moved `processed += 1` immediately after `counter.update(frame)` so pressing `q`/`ESC` counts the processed frame accurately.
+
+5. [web/\_\_init\_\_.py](file:///Users/guts/Downloads/qc-antigravity/src/capqc/web/__init__.py) and [web/index.html](file:///Users/guts/Downloads/qc-antigravity/src/capqc/web/index.html):
+   - `/video` resends the newest frame (or placeholder) every 0.5 s (`_KEEPALIVE_INTERVAL_SECONDS = 0.5`) when unchanged, so browsers display a single still JPEG immediately instead of staying black.
+   - Switched `.main-grid` to `align-items: stretch` and made `.video-panel` a flex column with `.video-wrap` (`flex: 1 1 auto; min-height: 280px`) and positioned `<img>` so the left video panel fills the height beside the results at 1440 x 900 (keeping `aspect-ratio: 16 / 9` on narrow screens `<= 980px`).
+   - Updated the sticker tile to render the rating and `QTY <n>` on two separate `.tile-value-line` elements via `textContent` instead of joining with a separator.
+
+6. Added tests covering all 6 fixes in:
+   - [test_lid_counter.py](file:///Users/guts/Downloads/qc-antigravity/tests/antigravity/test_lid_counter.py)
+   - [test_scripts.py](file:///Users/guts/Downloads/qc-antigravity/tests/antigravity/test_scripts.py)
+   - [test_web.py](file:///Users/guts/Downloads/qc-antigravity/tests/antigravity/test_web.py)
 
 ## Tests run and their results
-- Opus ran the 17 earlier tests in `tests/antigravity/` and all 17 passed.
-- Opus also tested Goal 1 for real and reported the two defects fixed above (YOLO running on CPU at 339 ms/frame vs 33 ms on `mps` at 1280 px; `extract_frames.py` saving only 13 frames with `--total 40` on 7 slowly moving 3-second videos).
-- The new fixes and 3 newly added test functions were **not** run in this session (shell commands are not permitted here).
+- Before the `_deduplicate_same_class()` ordering fix, Opus ran the tests: all other tests passed, the verifier's 19 tests passed, and `test_overlays_and_reset` failed because `_deduplicate_same_class()` returned detections sorted by confidence instead of detector order.
+- No tests were run in this session (shell commands are not permitted here).
 
 ## Not tested
-- `pytest tests/antigravity` after the two defect fixes (for Opus to run).
-- `YoloLidDetector` live MPS inference timing after adding `device=self._device`.
-- `scripts/extract_frames.py` re-run on the real 7 videos of 3 seconds with `--total 40` (and 12 videos for ~60 frames).
-- `YoloLidDetector` against a real `models/lids.pt` checkpoint (not yet trained).
-- `scripts/train_lids.py` end-to-end training run on MPS/CUDA.
-- `scripts/demo_count.py` live window display and `--source phone` integration with `capqc.capture`.
-- Goal 2 items (`slot_grid.py`, full 50-capacitor rules in `lid_counter.py`, `prelabel.py`, `evaluate_lids.py`, `web/`).
+- `pytest tests/antigravity` after this `_deduplicate_same_class()` ordering fix (Opus to run).
+- Live browser rendering of `src/capqc/web/` at 1440 x 900 and single-still-JPEG MJPEG display.
+- `scripts/demo_count.py` window display on a real video file.
 
 ## Requests to other agents
-- **Opus**: Please re-run `pytest tests/antigravity` to verify the fixes and new tests, then re-test `YoloLidDetector` on `mps` and `scripts/extract_frames.py --total 40` on the 7 slowly moving videos.
+- **Opus**: Please re-run `pytest tests/antigravity` after the `_deduplicate_same_class()` ordering fix (and verify the live web screen at 1440 x 900 with a single still JPEG if not already done).

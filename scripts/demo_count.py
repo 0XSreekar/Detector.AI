@@ -226,6 +226,16 @@ def _scale_overlays(overlays: Sequence[Overlay], scale_x: float, scale_y: float)
     return scaled
 
 
+def format_final_summary(last_result: Optional[CountResult], processed: int) -> str:
+    """Format the summary line printed when the demo finishes."""
+    if last_result is None:
+        return f"No result: only {processed} frames were processed"
+    return (
+        f"Final result: {last_result.status.value} "
+        f"{last_result.count} / {last_result.expected} - {last_result.reason}"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Live counting demo (Goal 1: SAMPLE MODE on a video or phone camera).",
@@ -295,12 +305,16 @@ def run(args: argparse.Namespace) -> int:
 
     window_name = "Capacitor QC - SAMPLE MODE" if sample_mode else "Capacitor QC - Lid Counter"
     processed = 0
+    last_result: Optional[CountResult] = None
     fps_est = 0.0
     prev_tick = time.monotonic()
 
     try:
         for frame in source.frames():
             result = counter.update(frame)
+            processed += 1
+            if result is not None:
+                last_result = result
             now = time.monotonic()
             dt = now - prev_tick
             prev_tick = now
@@ -338,13 +352,13 @@ def run(args: argparse.Namespace) -> int:
             if key == ord("r"):
                 counter.reset()
 
-            processed += 1
             if args.max_frames is not None and processed >= args.max_frames:
                 break
     finally:
         source.close()
         cv2.destroyAllWindows()
 
+    print(format_final_summary(last_result, processed))
     return 0
 
 

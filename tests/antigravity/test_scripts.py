@@ -275,6 +275,297 @@ def test_split_dataset_rejects_single_video() -> None:
         split_dataset.split_video_ids(["only_one_video"], 0.7, 0.15, 0.15, seed=42)
 
 
+def test_split_dataset_refuses_dangerous_output_dirs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    split_dataset = _load_script("split_dataset")
+    src_dir = tmp_path / "D"
+    (src_dir / "images").mkdir(parents=True)
+    (src_dir / "labels").mkdir(parents=True)
+    img1 = src_dir / "images" / "v1_f000001.jpg"
+    img2 = src_dir / "images" / "v2_f000001.jpg"
+    lbl1 = src_dir / "labels" / "v1_f000001.txt"
+    lbl2 = src_dir / "labels" / "v2_f000001.txt"
+    cv2.imwrite(str(img1), np.zeros((16, 16, 3), dtype=np.uint8))
+    cv2.imwrite(str(img2), np.zeros((16, 16, 3), dtype=np.uint8))
+    lbl1.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    lbl2.write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+
+    symlink_out = tmp_path / "D_link"
+    symlink_out.symlink_to(src_dir)
+
+    dangerous_targets = [
+        src_dir,
+        tmp_path,
+        src_dir / "images",
+        src_dir / "images" / "sub",
+        src_dir / "labels",
+        src_dir / "labels" / "sub",
+        symlink_out,
+    ]
+    for target in dangerous_targets:
+        rc = split_dataset.main([str(src_dir), "-o", str(target), "--overwrite"])
+        assert rc == 1, f"Expected refusal for output {target}"
+        assert img1.is_file() and img2.is_file()
+        assert lbl1.read_text(encoding="utf-8") == "0 0.5 0.5 0.2 0.2\n"
+        assert lbl2.read_text(encoding="utf-8") == "0 0.5 0.5 0.2 0.2\n"
+
+    # Relative path resolving to the same input folder.
+    monkeypatch.chdir(tmp_path)
+    assert split_dataset.main(["D", "-o", "D/../D", "--overwrite"]) == 1
+    assert img1.is_file() and lbl1.is_file()
+
+
+def test_split_dataset_no_labels_exits_nonzero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    split_dataset = _load_script("split_dataset")
+    src_dir = tmp_path / "unlabeled"
+    (src_dir / "images").mkdir(parents=True)
+    for vid in ("v1", "v2"):
+        cv2.imwrite(
+            str(src_dir / "images" / f"{vid}_f000001.jpg"),
+            np.zeros((16, 16, 3), dtype=np.uint8),
+        )
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    sentinel = out_dir / "keep.txt"
+    sentinel.write_text("safe", encoding="utf-8")
+
+    rc = split_dataset.main([str(src_dir), "-o", str(out_dir), "--overwrite"])
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "no label files" in err.lower()
+    assert sentinel.read_text(encoding="utf-8") == "safe"
+
+
+def test_split_dataset_partial_labels_warns_with_count(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    split_dataset = _load_script("split_dataset")
+    src_dir = tmp_path / "partial"
+    (src_dir / "images").mkdir(parents=True)
+    (src_dir / "labels").mkdir(parents=True)
+    (src_dir / "classes.txt").write_text("lid\n", encoding="utf-8")
+
+    for vid in ("v1", "v2"):
+        cv2.imwrite(
+            str(src_dir / "images" / f"{vid}_f000001.jpg"),
+            np.zeros((16, 16, 3), dtype=np.uint8),
+        )
+        (src_dir / "labels" / f"{vid}_f000001.txt").write_text(
+            "0 0.5 0.5 0.2 0.2\n", encoding="utf-8"
+        )
+    for f_idx in (1, 2):
+        cv2.imwrite(
+            str(src_dir / "images" / f"v3_f{f_idx:06d}.jpg"),
+            np.zeros((16, 16, 3), dtype=np.uint8),
+        )
+
+    out_dir = tmp_path / "out_partial"
+    rc = split_dataset.main([str(src_dir), "-o", str(out_dir)])
+    assert rc == 0
+    err = capsys.readouterr().err
+    assert "warning" in err.lower()
+    assert "2" in err
+
+
+def test_extract_frames_overwrite_deletes_only_manifest_files(tmp_path: Path) -> None:
+    extract_frames = _load_script("extract_frames")
+    video1 = _write_synthetic_video(tmp_path / "vid_one.mp4")
+    video2 = _write_synthetic_video(tmp_path / "vid_two.mp4")
+    out_dir = tmp_path / "frames_keep"
+    out_dir.mkdir()
+
+    # An unrelated .jpg in the output directory must survive --overwrite even without a manifest.
+    unrelated = out_dir / "my_hand_photo.jpg"
+    cv2.imwrite(str(unrelated), np.full((16, 16, 3), 123, dtype=np.uint8))
+
+    args1 = extract_frames.build_parser().parse_args(
+        [
+            str(video1),
+            "--output",
+            str(out_dir),
+            "--max-per-video",
+            "2",
+            "--stride",
+            "2",
+            "--min-sharpness",
+            "20",
+            "--diff-threshold",
+            "2",
+            "--overwrite",
+        ]
+    )
+    rows1 = extract_frames.run(args1)
+    assert len(rows1) >= 1
+    assert unrelated.is_file()
+    old_files = [out_dir / r["filename"] for r in rows1]
+    assert all(p.is_file() for p in old_files)
+
+    # Second --overwrite removes files from video1's manifest, keeps my_hand_photo.jpg.
+    args2 = extract_frames.build_parser().parse_args(
+        [
+            str(video2),
+            "--output",
+            str(out_dir),
+            "--max-per-video",
+            "2",
+            "--stride",
+            "2",
+            "--min-sharpness",
+            "20",
+            "--diff-threshold",
+            "2",
+            "--overwrite",
+        ]
+    )
+    rows2 = extract_frames.run(args2)
+    assert len(rows2) >= 1
+    assert unrelated.is_file()
+    assert all(not p.exists() for p in old_files)
+    assert all((out_dir / r["filename"]).is_file() for r in rows2)
+
+
+def test_prelabel_overwrite_preserves_unmanaged_and_refuses_collision(tmp_path: Path) -> None:
+    prelabel = _load_script("prelabel")
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    img_a = img_dir / "a.jpg"
+    img_c = img_dir / "c.jpg"
+    cv2.imwrite(str(img_a), np.zeros((64, 64, 3), dtype=np.uint8))
+    cv2.imwrite(str(img_c), np.zeros((64, 64, 3), dtype=np.uint8))
+
+    class _Res:
+        boxes = None
+
+    class _FakeModel:
+        names = {0: "lid"}
+
+        def predict(self, **kwargs: object) -> list:
+            return [_Res()]
+
+    out_dir = tmp_path / "pre_out"
+    prelabel.prelabel_images(
+        images=[img_a],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=640,
+        conf=0.40,
+        device="cpu",
+        save_previews=True,
+        overwrite=False,
+    )
+    hand_label = out_dir / "labels" / "hand.txt"
+    hand_label.write_text("0 0.5 0.5 0.1 0.1\n", encoding="utf-8")
+
+    # Overwriting managed a.jpg succeeds and leaves unmanaged hand.txt intact.
+    prelabel.prelabel_images(
+        images=[img_a],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=640,
+        conf=0.40,
+        device="cpu",
+        save_previews=True,
+        overwrite=True,
+    )
+    assert hand_label.read_text(encoding="utf-8") == "0 0.5 0.5 0.1 0.1\n"
+
+    # Unmanaged label colliding with c.jpg must be refused even with overwrite=True.
+    collision_label = out_dir / "labels" / "c.txt"
+    collision_label.write_text("0 0.25 0.25 0.1 0.1\n", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="not listed"):
+        prelabel.prelabel_images(
+            images=[img_c],
+            output_dir=out_dir,
+            model=_FakeModel(),
+            imgsz=640,
+            conf=0.40,
+            device="cpu",
+            overwrite=True,
+        )
+    assert collision_label.read_text(encoding="utf-8") == "0 0.25 0.25 0.1 0.1\n"
+
+
+def test_demo_count_prints_final_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from capqc.contracts import Frame
+
+    demo_count = _load_script("demo_count")
+    assert demo_count.format_final_summary(None, 3) == "No result: only 3 frames were processed"
+
+    settled = CountResult(
+        status=Status.RED,
+        count=4,
+        expected=5,
+        missing=(),
+        hidden=(),
+        extra=0,
+        votes=5,
+        frames=5,
+        reason="Expected 5, Found 4 (5/5 frames agree)",
+    )
+    summary = demo_count.format_final_summary(settled, 5)
+    assert "4 / 5" in summary
+    assert "RED" in summary
+
+    def _run_fake_demo(num_frames: int, result_at_5: CountResult | None) -> str:
+        class _FakeSource:
+            def __init__(self, path: Path) -> None:
+                self._path = path
+
+            def frames(self):
+                for i in range(num_frames):
+                    yield Frame(
+                        image=np.zeros((100, 100, 3), dtype=np.uint8),
+                        index=i,
+                        timestamp=float(i) * 0.03,
+                    )
+
+            def close(self) -> None:
+                pass
+
+        class _FakeCounter:
+            def __init__(self, cfg: dict, sample: int | None = None) -> None:
+                self._n = 0
+
+            def update(self, frame: Frame):
+                self._n += 1
+                if self._n >= 5:
+                    return result_at_5
+                return None
+
+            def overlays(self) -> list:
+                return []
+
+            def reset(self) -> None:
+                self._n = 0
+
+        monkeypatch.setattr(demo_count, "RealTimeVideoFileSource", _FakeSource)
+        monkeypatch.setattr(demo_count, "LidCounter", _FakeCounter)
+        monkeypatch.setattr(demo_count.cv2, "imshow", lambda *a, **k: None)
+        monkeypatch.setattr(demo_count.cv2, "waitKey", lambda *a, **k: 255)
+        monkeypatch.setattr(demo_count.cv2, "destroyAllWindows", lambda *a, **k: None)
+
+        rc = demo_count.main(["--source", str(tmp_path / "dummy.mp4"), "--sample", "5"])
+        assert rc == 0
+        return capsys.readouterr().out
+
+    out_short = _run_fake_demo(3, settled)
+    assert "No result: only 3 frames were processed" in out_short
+
+    out_done = _run_fake_demo(5, settled)
+    assert "RED" in out_done
+    assert "4 / 5" in out_done
+
+
 def test_train_lids_kwargs_and_overwrite_guard(tmp_path: Path) -> None:
     train_lids = _load_script("train_lids")
 
@@ -359,3 +650,149 @@ def test_demo_count_lazy_capture_import_and_draw() -> None:
     assert rendered.shape == frame.shape
     assert rendered.dtype == np.uint8
     assert not np.array_equal(rendered, frame)
+
+
+def test_prelabel_writes_yolo_labels_and_guards_overwrite(tmp_path: Path) -> None:
+    prelabel = _load_script("prelabel")
+
+    line = prelabel.xyxy_to_yolo_line(0, 10.0, 20.0, 50.0, 60.0, width=100, height=200)
+    parts = line.split()
+    assert parts[0] == "0"
+    assert float(parts[1]) == pytest.approx(0.30)
+    assert float(parts[2]) == pytest.approx(0.20)
+    assert float(parts[3]) == pytest.approx(0.40)
+    assert float(parts[4]) == pytest.approx(0.20)
+
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    img1 = img_dir / "a.jpg"
+    img2 = img_dir / "b.jpg"
+    cv2.imwrite(str(img1), np.zeros((100, 200, 3), dtype=np.uint8))
+    cv2.imwrite(str(img2), np.zeros((100, 200, 3), dtype=np.uint8))
+
+    class _Tensor:
+        def __init__(self, arr: np.ndarray) -> None:
+            self._arr = arr
+
+        def cpu(self) -> "_Tensor":
+            return self
+
+        def numpy(self) -> np.ndarray:
+            return self._arr
+
+    class _Boxes:
+        def __init__(self, rows: list[list[float]], confs: list[float], clss: list[int]) -> None:
+            self.xyxy = _Tensor(np.array(rows, dtype=np.float32))
+            self.conf = _Tensor(np.array(confs, dtype=np.float32))
+            self.cls = _Tensor(np.array(clss, dtype=np.float32))
+
+        def __len__(self) -> int:
+            return len(self.confs) if hasattr(self, "confs") else int(self.xyxy._arr.shape[0])
+
+    class _Res:
+        def __init__(self, boxes: object) -> None:
+            self.boxes = boxes
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self.names = {0: "lid", 1: "empty_slot"}
+            self.calls = 0
+
+        def predict(self, **kwargs: object) -> list:
+            self.calls += 1
+            if self.calls == 1:
+                return [_Res(_Boxes([[20, 10, 60, 50], [80, 10, 120, 50]], [0.91, 0.84], [0, 1]))]
+            return [_Res(None)]
+
+    out_dir = tmp_path / "prelabeled"
+    summary = prelabel.prelabel_images(
+        images=[img1, img2],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=1280,
+        conf=0.40,
+        device="cpu",
+        save_previews=True,
+        overwrite=False,
+    )
+    assert summary["images"] == 2
+    assert summary["empty_images"] == 1
+    assert summary["counts_by_class"] == {"empty_slot": 1, "lid": 1}
+    assert (out_dir / "classes.txt").read_text(encoding="utf-8").splitlines() == ["lid", "empty_slot"]
+    lbl_a = (out_dir / "labels" / "a.txt").read_text(encoding="utf-8").splitlines()
+    assert len(lbl_a) == 2
+    assert (out_dir / "labels" / "b.txt").read_text(encoding="utf-8") == ""
+    assert (out_dir / "previews" / "a.jpg").is_file()
+
+    with pytest.raises(FileExistsError):
+        prelabel.prelabel_images(
+            images=[img1, img2],
+            output_dir=out_dir,
+            model=_FakeModel(),
+            imgsz=1280,
+            conf=0.40,
+            device="cpu",
+        )
+
+
+def test_evaluate_lids_reports_right_amber_wrong_and_false_green(tmp_path: Path) -> None:
+    import copy
+    from capqc.config import load_config
+    from capqc.lid_counter import LidCounter
+
+    evaluate_lids = _load_script("evaluate_lids")
+
+    img_paths = []
+    for name in ("full.jpg", "hole.jpg", "hidden.jpg", "bad_green.jpg"):
+        p = tmp_path / name
+        cv2.imwrite(str(p), np.zeros((32, 32, 3), dtype=np.uint8))
+        img_paths.append(p)
+
+    manifest = tmp_path / "boxes.csv"
+    manifest.write_text(
+        "path,expected_count,expected_status,has_hidden,has_extra,notes\n"
+        f"{img_paths[0].name},5,GREEN,false,false,ok\n"
+        f"{img_paths[1].name},4,RED,false,false,one missing\n"
+        f"{img_paths[2].name},4,AMBER,true,false,wire\n"
+        f"{img_paths[3].name},4,RED,false,false,should be red\n",
+        encoding="utf-8",
+    )
+    records = evaluate_lids.load_ground_truth_file(manifest, box_quantity=5)
+    assert len(records) == 4
+
+    class _ScriptedCounter:
+        def __init__(self) -> None:
+            self._results = [
+                CountResult(Status.GREEN, 5, 5, (), (), 0, 5, 5, "ok"),
+                CountResult(Status.AMBER, 4, 5, (), (), 0, 2, 5, "uncertain"),
+                CountResult(Status.AMBER, 4, 5, (), ((1, 1),), 0, 5, 5, "move wires"),
+                CountResult(Status.GREEN, 5, 5, (), (), 0, 5, 5, "wrongly passed"),
+            ]
+            self._idx = -1
+
+        def reset(self) -> None:
+            self._idx += 1
+
+        def update(self, frame: object) -> CountResult:
+            return self._results[self._idx]
+
+    report = evaluate_lids.evaluate_records(
+        records=records,
+        counter_factory=lambda: _ScriptedCounter(),  # type: ignore[arg-type,return-value]
+        frames_needed=1,
+    )
+    assert report["total"] == 4
+    assert report["right"] == 2  # full.jpg GREEN + hidden.jpg AMBER
+    assert report["amber"] == 1  # hole.jpg AMBER when RED expected
+    assert report["wrong"] == 1  # bad_green.jpg GREEN when RED expected
+    assert report["false_green"] == 1
+
+    # Missing model raises ModelMissing when running CLI logic directly.
+    cfg = copy.deepcopy(load_config())
+    missing = tmp_path / "nope.pt"
+    args = evaluate_lids.build_parser().parse_args(
+        ["--ground-truth", str(manifest), "--model", str(missing)]
+    )
+    with pytest.raises(Exception, match="Counting model not trained"):
+        evaluate_lids.run(args)
+    _ = (cfg, LidCounter)

@@ -286,6 +286,32 @@ def extract_from_video(
     return saved
 
 
+def _load_manifest_files(manifest_path: Path, output_dir: Path) -> List[Path]:
+    """Return existing regular files listed in manifest.csv directly inside output_dir."""
+    if not manifest_path.is_file():
+        return []
+    resolved_out = output_dir.resolve()
+    files: List[Path] = []
+    with manifest_path.open("r", newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or "filename" not in reader.fieldnames:
+            return []
+        for row in reader:
+            raw_name = (row.get("filename") or "").strip()
+            if not raw_name or Path(raw_name).name != raw_name or raw_name in {".", ".."}:
+                continue
+            candidate = output_dir / raw_name
+            if not candidate.is_file() or candidate.is_symlink():
+                continue
+            try:
+                if candidate.resolve().parent != resolved_out:
+                    continue
+            except OSError:
+                continue
+            files.append(candidate)
+    return files
+
+
 def run(args: argparse.Namespace) -> List[dict]:
     """Run frame extraction with validated arguments and overwrite protection."""
     if args.stride <= 0:
@@ -317,9 +343,10 @@ def run(args: argparse.Namespace) -> List[dict]:
 
     output_dir.mkdir(parents=True, exist_ok=True)
     if args.overwrite:
-        for old_file in output_dir.glob(f"*.{args.format}"):
+        # Delete only files recorded in manifest.csv so unrelated images are preserved.
+        for old_file in _load_manifest_files(manifest_path, output_dir):
             old_file.unlink()
-        if manifest_path.exists():
+        if manifest_path.is_file() and not manifest_path.is_symlink():
             manifest_path.unlink()
 
     targets = _per_video_targets(len(videos), args.total, args.max_per_video)

@@ -1,11 +1,12 @@
-"""Unit tests for Goal 1 sample-mode LidCounter."""
+"""Unit tests for LidCounter (sample mode and Goal 2 10 x 5 slot grid)."""
 from __future__ import annotations
 
 import copy
+import math
 import sys
 import types
 from pathlib import Path
-from typing import List, Sequence, Set, Tuple
+from typing import Dict, List, Sequence, Set, Tuple
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from capqc.contracts import Frame, ModelMissing, Status
 from capqc.lid_counter import LidCounter, YoloLidDetector
 
 Detection = Tuple[str, float, float, float, float]
+Slot = Tuple[int, int]
 
 
 class FakeDetector:
@@ -37,6 +39,48 @@ class FakeDetector:
 
 def _lids(n: int, conf: float = 0.90) -> List[Detection]:
     return [("lid", 100.0 + i * 80.0, 200.0, 30.0, conf) for i in range(n)]
+
+
+def _box_detections(
+    rows: int = 10,
+    cols: int = 5,
+    pitch: float = 100.0,
+    angle_deg: float = 0.0,
+    center: Tuple[float, float] = (1000.0, 1000.0),
+    empty_slots: Set[Slot] = frozenset(),  # type: ignore[assignment]
+    hidden_slots: Set[Slot] = frozenset(),  # type: ignore[assignment]
+    extra_offsets: Sequence[Tuple[float, float]] = (),
+    shuffle_seed: int | None = None,
+) -> List[Detection]:
+    rad = math.radians(angle_deg)
+    rot = np.array([[math.cos(rad), -math.sin(rad)], [math.sin(rad), math.cos(rad)]])
+    half_h = 0.5 * (rows - 1) * pitch
+    half_w = 0.5 * (cols - 1) * pitch
+
+    dets: List[Detection] = []
+    for r in range(rows):
+        for c in range(cols):
+            if (r, c) in hidden_slots:
+                continue
+            local = np.array([c * pitch - half_w, r * pitch - half_h])
+            xy = rot @ local + np.array(center)
+            name = "empty_slot" if (r, c) in empty_slots else "lid"
+            dets.append((name, float(xy[0]), float(xy[1]), 42.0, 0.92))
+
+    for ox, oy in extra_offsets:
+        xy = rot @ np.array([ox, oy]) + np.array(center)
+        dets.append(("lid", float(xy[0]), float(xy[1]), 42.0, 0.90))
+
+    if shuffle_seed is not None:
+        rng = np.random.default_rng(shuffle_seed)
+        order = rng.permutation(len(dets))
+        dets = [dets[int(i)] for i in order]
+    return dets
+
+
+def _same_up_to_180(got: Set[Slot], expected: Set[Slot], rows: int = 10, cols: int = 5) -> bool:
+    flipped = {(rows - 1 - r, cols - 1 - c) for r, c in expected}
+    return got == expected or got == flipped
 
 
 def _frame(index: int = 0) -> Frame:
@@ -71,14 +115,6 @@ def test_full_count_rejects_lid_only_detector(tmp_path: Path) -> None:
     detector = FakeDetector({"lid"})
     with pytest.raises(ModelMissing, match="empty_slot"):
         LidCounter(cfg, detector=detector)
-
-
-def test_full_count_not_implemented_in_goal1(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path)
-    detector = FakeDetector({"lid", "empty_slot"}, script=[_lids(5)])
-    counter = LidCounter(cfg, detector=detector)
-    with pytest.raises(NotImplementedError):
-        counter.update(_frame(0))
 
 
 def test_invalid_sample_count_raises(tmp_path: Path) -> None:
@@ -223,6 +259,359 @@ def test_overlays_and_reset(tmp_path: Path) -> None:
     counter.reset()
     assert counter.overlays() == []
     assert counter.update(_frame(5)) is None
+
+
+def test_full_grid_50_lids_green_and_returns_every_frame_once_full(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections(angle_deg=18.0)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 7)
+    counter = LidCounter(cfg, detector=detector)
+
+    for i in range(4):
+        assert counter.update(_frame(i)) is None
+
+    for i in range(4, 7):
+        res = counter.update(_frame(i))
+        assert res is not None
+        assert res.status == Status.GREEN
+        assert res.count == 50
+        assert res.expected == 50
+        assert res.missing == ()
+        assert res.hidden == ()
+        assert res.extra == 0
+        assert res.votes == 5
+        assert res.frames == 5
+
+
+@pytest.mark.parametrize("num_holes", [1, 2, 3, 4, 5])
+def test_full_grid_one_to_five_seen_holes_red(tmp_path: Path, num_holes: int) -> None:
+    cfg = _cfg(tmp_path)
+    hole_candidates: List[Slot] = [(0, 1), (2, 3), (5, 0), (7, 4), (9, 2)]
+    holes = set(hole_candidates[:num_holes])
+    dets = _box_detections(empty_slots=holes)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.RED
+    assert res.count == 50 - num_holes
+    assert res.expected == 50
+    assert res.extra == 0
+    assert res.hidden == ()
+    assert _same_up_to_180(set(res.missing), holes)
+    assert f"Expected 50, Found {50 - num_holes}" in res.reason
+
+
+def test_full_grid_one_hidden_slot_amber(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    hidden = {(3, 2)}
+    dets = _box_detections(hidden_slots=hidden)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.count == 49
+    assert res.missing == ()
+    assert _same_up_to_180(set(res.hidden), hidden)
+    assert "move the wires" in res.reason.lower()
+
+
+def test_full_grid_hole_and_hidden_red_names_both(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    holes = {(2, 1)}
+    hidden = {(6, 3)}
+    dets = _box_detections(empty_slots=holes, hidden_slots=hidden)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.RED
+    assert res.count == 48
+    assert _same_up_to_180(set(res.missing), holes)
+    assert _same_up_to_180(set(res.hidden), hidden)
+    low = res.reason.lower()
+    assert "empty" in low or "hole" in low
+    assert "hidden" in low
+
+
+def test_full_grid_51_lids_red(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections(extra_offsets=[(0.0, 550.0)])  # adjacent past row 9
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.RED
+    assert res.count == 51
+    assert res.expected == 50
+    assert res.extra == 1
+    assert "extra" in res.reason.lower()
+
+
+def test_full_grid_hole_and_extra_total_50_still_red(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    holes = {(2, 2)}
+    dets = _box_detections(empty_slots=holes, extra_offsets=[(500.0, 0.0)])
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.RED
+    assert res.count == 50
+    assert res.extra == 1
+    assert _same_up_to_180(set(res.missing), holes)
+
+
+def test_full_grid_ambiguous_missing_outer_row_amber(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    outer_row = {(0, c) for c in range(5)}
+    dets = _box_detections(hidden_slots=outer_row)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert "ambiguous" in res.reason.lower()
+
+
+def test_full_grid_too_few_points_amber(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _lids(5)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert "too few" in res.reason.lower()
+
+
+def test_full_grid_tracks_slots_across_movement_and_reordering(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    holes = {(1, 0)}
+    script = [
+        _box_detections(
+            angle_deg=86.0 + i * 2.0,  # crosses 90° horizontal canonical boundary
+            center=(980.0 + i * 18.0, 1020.0 - i * 12.0),
+            empty_slots=holes,
+            shuffle_seed=100 + i,
+        )
+        for i in range(5)
+    ]
+    detector = FakeDetector({"lid", "empty_slot"}, script=script)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.RED
+    assert res.count == 49
+    assert res.votes == 5
+    assert res.hidden == ()
+    assert _same_up_to_180(set(res.missing), holes)
+
+
+def test_full_grid_per_slot_voting_and_disagreement(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    full = _box_detections()
+    one_hidden = _box_detections(hidden_slots={(4, 1)})
+    one_hole = _box_detections(empty_slots={(4, 1)})
+
+    # 4/5 filled, 1/5 hidden -> GREEN with votes=4.
+    det_green = FakeDetector({"lid", "empty_slot"}, script=[full, full, one_hidden, full, full])
+    c_green = LidCounter(cfg, detector=det_green)
+    res_g = None
+    for i in range(5):
+        res_g = c_green.update(_frame(i))
+    assert res_g is not None
+    assert res_g.status == Status.GREEN
+    assert res_g.votes == 4
+
+    # 3 filled vs 2 empty -> AMBER (frames disagree on slot).
+    det_amber = FakeDetector({"lid", "empty_slot"}, script=[full, one_hole, full, one_hole, full])
+    c_amber = LidCounter(cfg, detector=det_amber)
+    res_a = None
+    for i in range(5):
+        res_a = c_amber.update(_frame(i))
+    assert res_a is not None
+    assert res_a.status == Status.AMBER
+    assert res_a.missing == ()
+    assert _same_up_to_180(set(res_a.hidden), {(4, 1)})
+
+
+def test_full_grid_overlays_and_reset(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections(hidden_slots={(2, 3)}, extra_offsets=[(500.0, 0.0)])
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    for i in range(5):
+        counter.update(_frame(i))
+
+    overlays = counter.overlays()
+    assert any(ov.status == Status.AMBER and ov.text == "?" for ov in overlays)
+    assert any(ov.status == Status.RED and ov.text == "extra" for ov in overlays)
+    assert any(ov.status == Status.GREEN for ov in overlays)
+
+    counter.reset()
+    assert counter.overlays() == []
+    assert counter.update(_frame(5)) is None
+
+
+def test_sample_mode_duplicate_detection_not_false_green(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    # 4 real lids plus a second detection 1 px away on lid 0 (confidence 0.60).
+    dets = _lids(4, conf=0.92) + [("lid", 101.0, 200.0, 30.0, 0.60)]
+    detector = FakeDetector({"lid"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector, sample=5)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.RED
+    assert res.count == 4
+    assert res.expected == 5
+    assert len(res.lids) == 4
+
+
+def test_sample_mode_touching_neighbouring_lids_stay_two(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    # Two touching lids of radius 40 have centres 80 px apart (2 * r).
+    dets: List[Detection] = [
+        ("lid", 100.0, 200.0, 40.0, 0.92),
+        ("lid", 180.0, 200.0, 40.0, 0.88),
+    ]
+    detector = FakeDetector({"lid"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector, sample=2)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.GREEN
+    assert res.count == 2
+    assert len(res.lids) == 2
+
+
+def test_full_grid_duplicate_lid_not_false_green(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    # 49 real lids (slot (4, 2) hidden) plus a duplicate detection 1 px away on (4, 1).
+    dets = _box_detections(hidden_slots={(4, 2)})
+    ref_x, ref_y = next((x, y) for name, x, y, _, _ in dets if name == "lid")
+    dets.append(("lid", ref_x + 1.0, ref_y, 42.0, 0.60))
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.count == 49
+    assert res.missing == ()
+    assert len(res.hidden) == 1
+    assert res.extra == 0
+
+
+def test_full_grid_duplicate_lid_on_full_box_not_extra(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections()
+    ref_x, ref_y = dets[0][1], dets[0][2]
+    dets.append(("lid", ref_x + 1.0, ref_y, 42.0, 0.60))
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.GREEN
+    assert res.count == 50
+    assert res.extra == 0
+
+
+def test_full_grid_lid_and_empty_slot_same_place_is_hidden(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections()
+    # Add an empty_slot at the exact position of slot (4, 2).
+    conflict_slot = (4, 2)
+    target_idx = conflict_slot[0] * 5 + conflict_slot[1]
+    _, cx, cy, cr, _ = dets[target_idx]
+    dets.append(("empty_slot", cx, cy, cr, 0.85))
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.count == 49
+    assert res.missing == ()
+    assert _same_up_to_180(set(res.hidden), {conflict_slot})
+    # Overlay must never show a red "empty" ring on a conflicted/hidden slot.
+    assert not any(ov.status == Status.RED and ov.text == "empty" for ov in counter.overlays())
+
+
+def test_full_grid_many_lid_and_empty_slot_conflicts_still_fits(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections()
+    conflicts: Set[Slot] = set()
+    for r in range(6):
+        for c in range(5):
+            idx = r * 5 + c
+            _, cx, cy, cr, _ = dets[idx]
+            dets.append(("empty_slot", cx + 1.0, cy, cr, 0.80))
+            conflicts.add((r, c))
+
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.missing == ()
+    assert res.count == 20
+    assert _same_up_to_180(set(res.hidden), conflicts)
 
 
 @pytest.mark.parametrize(
