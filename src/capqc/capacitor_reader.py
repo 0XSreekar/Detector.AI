@@ -1,6 +1,7 @@
 """Finds each white capacitor on the dark belt, follows it, reads its rating with the fixed-spot method and votes."""
 from __future__ import annotations
 
+import base64
 import math
 import re
 from collections import Counter
@@ -21,6 +22,55 @@ LENGTH_TOLERANCE = 0.97  # the outline is measured on a small picture, so a leng
 MARK = re.compile(r"(?<![0-9])5\s?%")
 PRINT_LINES = 3  # fewer lines than this is not a printed side
 DISAGREE = "Readers disagree"
+TOUCHING = "Capacitors are touching"
+DAMAGED = "Rating is damaged, covered or not ours"
+FINAL = (DISAGREE, DAMAGED)
+AREA_BY_LENGTH = 0.44  # one capacitor covers 0.44 x length x length, and
+AREA_BY_RADIUS = 8.5  # 8.5 x radius x radius of the largest circle inside it. Measured on our photos
+
+# How the ratings look in the AMCAP print: the average ink of our 10 rating photos, lined up on "MFD". One 26 x 52 picture
+# (values 0 to 15) for the digits of each rating in SHAPE_RATINGS, and below them one for "MFD".
+SHAPE_RATINGS = ("2.00", "2.25", "2.50", "3.15", "4.00")
+SHAPE_ROWS, SHAPE_COLS = 26, 52
+SHAPE_SCALES = (1.7, 1.8, 1.9)  # pixels of the cut-out body for one pixel of a shape
+MAX_DIFFERENCE = 0.30  # missing or extra ink, share of full ink. Clean prints 0.06 to 0.25, another rating 0.36 or more
+_SHAPES = cv2.imdecode(
+    np.frombuffer(
+        base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAADQAAACcCAAAAAAVXNe0AAAJG0lEQVRo3p1ZibYkqQoU0v//4VfCCAGIeaun77w6veTmhkEQII3zozF09Hu9nlG7"
+            "6v/r3UX+1BrQqE/uRnjdHlDrJwbVeEf3UPWYaE9R0BHvO7WbfT3zg/1w3/vT6IUe3v/LfmivcbPW7kIn2vDzkHW4hnWMhvOxfmgsG2ffYLb2fmK+"
+            "uxHMtbtVDPQ87G/26HZjUyRiVkzPp8J7HnssZlEfaF/ZI1sX2WvyKfjCxvAB9kAYl3wB/mivyMYYtvz9HkaI9zE90ZiXLyP3Yj9k9aHwid2MarS7"
+            "3C3EZtG2BR0Nyj3cvz3RPTrHvYxxoyHaaG6atVf1vYtGBpLYXf0BK7oBZuZqHdns9Ae2sruDtBwJm8WEVRQMX7CvD8+w1kbk/ZXmn6sR1cY8VG2o"
+            "lpMrIvz8bp6BfAMDICNRzhQLTlfA5irWumE8RNA5bTAQdgggcVuzsIFICxHDoKZuTFEbc+E7hccM39awbgF2uPPsNtaVt7e9Yx3hed6FAcxXPXNF"
+            "gH7QiSFBsIUqyxqJL247YTbyZWz/A3TFzGGrE2+j/pnQh8w7YN4kA04K0YRdTjYIAGygBjilbuO+o1+ZEASmz/jdL7mNLkqk8fsfj//jx78eh+7L"
+            "sEd6YZsxlV9iC4eZXcfsnjFs+1d7YPPQzapGeM4vpJ/PwR7N6eADx/rE55MGE7tpM03ssbmg443TPXxGmk4UDnJhz4CZzENBmP6EyhGX8Zx7XK1p"
+            "LPDuwYMYgsxNwJsiMoJCopHKR8X89BjWSJeKXi5inCA9W72/Jw3oggCLoff0LWLYaDGSUjAWXF8b4piijXm6BTBbxbw2m8MravPMdCIJeA2Hn1co"
+            "tpi0TisyioogtP8RC2O26gnbZPCjmy2NOcyVNxDMGPTAn2YTBpvFDDNtcnvHPTaDCyi9ara5zSdpORbJ06f7ikES1vMQuMfZzLNH9+UbGJw/9Yox"
+            "bsay3lYAbjkzuc9zd+iRGB2wAYMjUs5D5Ybybb79oWPUfWWP5rAbj+HZ7Z/7ZHHQv2DgJ+MEPHvLDyrQ2wwayj32m/OIMkCQ+mmvlAPGa10o15Ue"
+            "twyd21t1OR6Nv4cgTMMuSi34agiBQmFhtnjDr5X+K+dZR08Xnv/24X8jVsrYqT8pkN7k/7W/LlVvlfuHFrUFRWGg09sB714cTgbNeBOgofBAkIUL"
+            "SyqaMlqySJoj+SfThS0ZUVHqCueTQR8xuWqAorUuSWAqd7smdR1GQTPAt83rGQuNInBYYN5vJQjcPhZQokJqQeTqiRoWLFywN7MhSEN4eMSGgiHX"
+            "RkrlD8wYItpoCFJrZ7AlxsscSd37L560pUgJBdWj4Oa4NOEFCKNikbN3mmif1557wDmxE64Jhi3FTkhQtMDEBxPZll2iUDmWLWM24Ns6tYYSAGXQ"
+            "eEfuPj1jcpWynbhtlE4YqSg5TxBydGmT0h63uMSp3oGa0IbJ29QSkw40bUnUXaMCBISIJT4hSiiiuhuJ4T1avPeYWEZKY7BdQilqLXuR/YiVKhXC"
+            "XB3lHLkK8ixQJuxpQpmAXm2JZGUrBQECx1okMSplZ18Xp0+24dRT3lkEKpNKcSWub1eqAB+LI4w7MsntTSm6DklIz3oo/+gtYCtBuQnuO2vqi9N+"
+            "5F2viw4JTJjuPtodfWXTA43rxfyVaO0tUsoZCuqmHLwlTMMTv3o7W8YYwq3lE+kslrMHxnqg9vCODV7/S0NZ7UA+ElkP2P5TvGfh3YgZ8oxXOuVW"
+            "LFYmMBfhFqNmjxIKvcKhdYK/IxBHfi9Jy6BL53ZmwCddaBwDLMkYX8QSAqDtoy66OFoLh0cknm/qgTKfjN5zUhDtbDtuJor0XaPgEMxOeOveFYig"
+            "oHIPfi5UxqlA3AmQetVkdsr3zgSa5ZXDR3bguxw1lvJ5SPNWOwJRq0ZJCXT0NLpFHsxUREeOo7CuC2DPWzORTHAi3abDLegiqgMIK9IAy/Bs9fif"
+            "m0r0LtNldI/q0kDlCIK2luCgYmdfxGs9XO6Ogecb/bZ+j2UGqo30/dcCFT/YhdnVPla0dap51sa6b96YgqKZV3xkXWJeiTOVEnhYaqAnJm7I+kjV"
+            "whAig60/S6MmF5gQ19VmmwXhGxxprme5pM0NgiEKUBoxwF23ZRVUzpvlg28KkC5dSm9a+8ZadNdaKV1PX0zc1chr2NPoG13qH2j0GuL6iq4ogggX"
+            "bHTV4ELlaLoFFbHAnvDKVlNAMneqYex61JJU+8pLrrZR2hDhBbRnfORonsnltHFDkR3yyVCep9WMbVyQDFEUf5H+e8pak3uYui73al8Qju+mZ3p6"
+            "FWYOB4cbUQkAgoU8zAOf8/i1Rq23FB90bwwkJlzCblxLQtHrzhe0AQ/WZ8rpmenorPMi8HSrn3XY0JTJfA3TOlpPEdhiJDSiyG0vMaIdL2EljvvU"
+            "/89zTZDu0pv2spYpf8DGNRKN+2CiV0ed9zQImF6Jn0qEYFfWaWzUJudV/HM2p5NvUFJ+wil1hMdb7AF7+LFqlayoM0UV1RlR08jGgYq6v+sWK0js"
+            "1MpjAHlZHqEGuAhKnzF+196VUXIcSnh9k5DYt1pYJI9EBwka5Sz3O4GgRcHFKLpYx08C1AP07m9FFcmFsFRga0KuonuwthZTaUK2Jq1f5SiNC9x/"
+            "1o5/S/2v86v7IONvRQO9DhT+rkb1VQ2gV9G/n2U12x66RbbHVW41lIpWlhw1JKQmoj26e6HJiwE4Z7KCPhqtEWUpo0laQTyzskFA1rbq1C6P4fc/"
+            "kf0N0kbL1A6AoqBu04uchfKYa1zYo1aohRTKMrkLD1MJUfOfJ0LifGpksMngG5f6gJb0pZZ5ML2KOY1RzP1DRzc5Wip5nEQharZaddnxXhNfORIi"
+            "2tcqE7fDS+IfKnSoXueiwMLsYmEk6+Br1/v3KUWlDVGz11LXILfQQ63wUK1mDxEYSE90GkpZ48uSqZdi6gDMs+1eHMmyTHAwUxUe2khyFV/Oxnr5"
+            "ww+oJD6Y7fxRxqvyXe84YrCMd+VD9V1SVAi6MKhWgXumd4bAOZWepnjCn1ZWaOe9aA8bdmxFVWyRPPsSbXEb5d6YrweG0RTmOFTd3ZJeR/KX2Kfv"
+            "FEb/znHfTvKf39RU379/AOW8PWfFK5cSAAAAAElFTkSuQmCC"
+        ),
+        np.uint8,
+    ),
+    cv2.IMREAD_GRAYSCALE,
+).astype(np.float32).reshape(-1, SHAPE_ROWS, SHAPE_COLS)  # fmt: skip
 
 Zone = Tuple[float, float, float, float]  # left, top, right, bottom as shares of the body
 
@@ -32,6 +82,8 @@ class _Body:
     width: float
     angle: float  # of the long side, degrees. Which way is up is not known from the outline
     corners: np.ndarray
+    area: float
+    touching: bool = False  # several capacitors in one shape. Never read
 
 
 @dataclass
@@ -64,6 +116,7 @@ class CapacitorReader:
     def reset(self) -> None:
         self._tracks: List[_Track] = []
         self._belt = np.zeros(2)  # last measured speed. Everything on the belt moves together
+        self._one = 0.0  # area of the last capacitor that was read
 
     def update(self, frame: Frame) -> List[CapacitorRead]:
         self._follow(self._find(frame.image), frame.timestamp)
@@ -74,13 +127,13 @@ class CapacitorReader:
                 if track.missed == 0 and track.new:
                     continue  # the first read is slow. Without the speed the capacitor would be lost after it
                 if track.missed == 0:
-                    if track.zone is None:
+                    if track.zone is None and not track.body.touching:
                         if searched:
                             continue  # one slow search per frame, so the others are not lost meanwhile
                         searched = True
                     self._read(track, frame.image)
                     self._decide(track)
-                elif track.missed >= self._cfg["lost_after_frames"]:
+                elif track.missed >= self._cfg["lost_after_frames"] and not track.body.touching:
                     self._finish(track, Status.AMBER, None, "Left the view before it was read")
                 if track.result is not None:
                     results.append(track.result)
@@ -106,8 +159,7 @@ class CapacitorReader:
         scale = FIND_SIZE / max(image.shape[:2])
         small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        white = cv2.inRange(hsv, (0, 0, self._cfg["white_min_value"]), (180, self._cfg["white_max_saturation"], 255))
-        white = cv2.morphologyEx(cv2.morphologyEx(white, cv2.MORPH_CLOSE, CLOSE), cv2.MORPH_OPEN, OPEN)
+        white = self._white(hsv, self._cfg["white_min_value"])
         height, width = white.shape
         bodies = []
         for contour in cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
@@ -118,10 +170,48 @@ class CapacitorReader:
             (center, (length, thick), angle) = rect
             if length < thick:
                 length, thick, angle = thick, length, angle + 90
-            if thick and self._cfg["aspect_min"] <= length / thick <= self._cfg["aspect_max"]:
+            if not thick:
+                continue
+            area = cv2.contourArea(contour) / scale**2
+            touching = self._is_touching(contour, area, length / thick, area * scale**2 / (length * thick), scale, hsv)
+            if touching or self._cfg["aspect_min"] <= length / thick <= self._cfg["aspect_max"]:
                 corners = cv2.boxPoints(rect) / scale
-                bodies.append(_Body(np.array(center) / scale, length / scale, thick / scale, angle, corners))
+                body = _Body(np.array(center) / scale, length / scale, thick / scale, angle, corners, area, touching)
+                bodies.append(body)
         return bodies
+
+    def _white(self, hsv: np.ndarray, min_value: float) -> np.ndarray:
+        white = cv2.inRange(hsv, (0, 0, min_value), (180, self._cfg["white_max_saturation"], 255))
+        return cv2.morphologyEx(cv2.morphologyEx(white, cv2.MORPH_CLOSE, CLOSE), cv2.MORPH_OPEN, OPEN)
+
+    def _single_in_shade(self, contour: np.ndarray, hsv: np.ndarray) -> bool:
+        """In weak light the dark side of one capacitor is lost, and the rest has an odd shape. Look again, less strict."""
+        softer = self._white(hsv, 0.7 * self._cfg["white_min_value"])
+        middle = cv2.minAreaRect(contour)[0]
+        for shape in cv2.findContours(softer, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+            if cv2.pointPolygonTest(shape, middle, False) >= 0:
+                thick, length = sorted(cv2.minAreaRect(shape)[1])
+                fits = self._cfg["aspect_min"] <= length / thick <= self._cfg["aspect_max"]
+                return fits and cv2.contourArea(shape) >= 0.75 * length * thick
+        return False
+
+    def _is_touching(
+        self, contour: np.ndarray, area: float, aspect: float, fill: float, scale: float, hsv: np.ndarray
+    ) -> bool:
+        """Clearly larger than one capacitor, and not the shape of one. `fill` is the share of the rectangle covered."""
+        smallest = AREA_BY_LENGTH * self._cfg["min_length_px"] ** 2
+        if area < 1.6 * max(smallest, self._one):
+            return False
+        x, y, w, h = cv2.boundingRect(contour)
+        shape = cv2.drawContours(np.zeros((h + 2, w + 2), np.uint8), [contour], -1, 255, -1, offset=(1 - x, 1 - y))
+        circle = (cv2.distanceTransform(shape, cv2.DIST_L2, 5).max() / scale) ** 2
+        if aspect < self._cfg["aspect_min"]:
+            return area >= 1.2 * math.pi * circle  # side by side. A round end is one circle
+        if aspect > self._cfg["aspect_max"] or fill < 0.75:
+            # end to end, or at an angle
+            return area >= 1.2 * AREA_BY_RADIUS * circle and not self._single_in_shade(contour, hsv)
+        # shortcut: four in a perfect row look like one, so they are only caught after a first capacitor was read
+        return bool(self._one) and area >= 2.5 * self._one
 
     # Track
 
@@ -131,7 +221,7 @@ class CapacitorReader:
             expected = track.body.center + track.velocity * (now - track.seen_at)
             for b, body in enumerate(bodies):
                 distance = float(np.linalg.norm(body.center - expected))
-                if distance < max(body.length, track.body.length):
+                if body.touching == track.body.touching and distance < max(body.length, track.body.length):
                     pairs.append((distance, t, b))
         free_tracks, free_bodies = set(range(len(self._tracks))), set(range(len(bodies)))
         for _, t, b in sorted(pairs):
@@ -161,6 +251,10 @@ class CapacitorReader:
     def _read(self, track: _Track, image: np.ndarray) -> None:
         """Adds one vote. No rating, or any doubt about it, is an empty vote."""
         body = track.body
+        if body.touching:
+            track.doubt = TOUCHING
+            track.votes.append((None, 0.0))
+            return
         if body.length < self._cfg["min_length_px"] * LENGTH_TOLERANCE:
             track.doubt = "Too small in the picture"
             track.votes.append((None, 0.0))
@@ -175,7 +269,7 @@ class CapacitorReader:
                 track.heading = angle
                 track.votes.append((rating, confidence))
                 return
-            if track.doubt == DISAGREE:  # a clear contradiction, so no second try in the same frame
+            if track.doubt in FINAL:  # a clear contradiction, so no second try in the same frame
                 track.votes.append((None, 0.0))
                 return
         track.zone = None
@@ -187,10 +281,10 @@ class CapacitorReader:
             if self._read_above_mark(track, image, way, lines):
                 return
             doubt = track.doubt or doubt
-            if doubt == DISAGREE:
+            if doubt in FINAL:
                 break
         _, way, lines = best
-        if len(lines) >= PRINT_LINES and doubt != DISAGREE:  # there is print, but the fast finder missed the mark
+        if len(lines) >= PRINT_LINES and doubt not in FINAL:  # there is print, but the fast finder missed the mark
             if self._read_above_mark(track, image, way, self._primary.read(self._cut(image, body, way))):
                 return
             doubt = track.doubt or "Print unclear"
@@ -222,15 +316,22 @@ class CapacitorReader:
         first = _parse(self._primary.read_line(spot))
         before = {rating for rating, _ in track.votes if rating is not None}
         if first.rating is not None and first.confidence >= limit and before <= {first.rating}:
-            return first.rating, first.confidence
+            return self._checked(track, cut, zone, first)
         second = _parse(self._backup.read_line(spot))
         track.used_backup = True
         if second.rating is not None and second.confidence >= limit and first.rating in (None, second.rating):
-            return second.rating, second.confidence
+            return self._checked(track, cut, zone, second)
         if first.decimal_unclear:
             track.doubt = "Decimal point unclear"
         elif first.rating is not None and second.rating is not None:
             track.doubt = DISAGREE
+        return None, 0.0
+
+    def _checked(self, track: _Track, cut: np.ndarray, zone: Zone, read: ParsedCapacitor) -> Tuple[Optional[str], float]:
+        """Both models can turn a 5 with a piece missing into a 0, so the ink itself must fit the rating too."""
+        if _ink_fits(cut, zone, read.rating):
+            return read.rating, read.confidence
+        track.doubt = DAMAGED
         return None, 0.0
 
     # Vote
@@ -240,6 +341,7 @@ class CapacitorReader:
         rating, votes = ratings.most_common(1)[0] if ratings else (None, 0)
         if votes >= self._cfg["agree"]:
             known = rating in self._ratings
+            self._one = track.body.area
             self._finish(track, Status.GREEN if known else Status.RED, rating, "Rating read" if known else "Unknown rating")
         elif len(track.votes) >= self._cfg["frames"]:
             self._finish(track, Status.AMBER, None, "Frames disagree" if len(ratings) > 1 else track.doubt)
@@ -273,3 +375,78 @@ def _zone_above(mark: TextLine, shape: Tuple[int, ...]) -> Zone:
     w, h, cx = x1 - x0, y1 - y0, (x0 + x1) / 2
     zone = ((cx - 0.98 * w) / width, (y0 - 1.75 * h) / height, (cx + 0.98 * w) / width, (y0 + 0.12 * h) / height)
     return tuple(float(min(1.0, max(0.0, share))) for share in zone)
+
+
+def _ink_fits(cut: np.ndarray, zone: Zone, rating: str) -> bool:
+    """Compares the printed digits with the known shapes. Glare and wires remove ink or add some."""
+    height, width = cut.shape[:2]
+    left, top, right, bottom = zone
+    bottom = min(1.0, bottom + (bottom - top) / 6)  # the zone may cut the feet of the digits
+    spot = cut[round(top * height) : round(bottom * height), round(left * width) : round(right * width)]
+    line = _line_up(spot)
+    if line is None:
+        return False
+    differences = [_difference(line, shape) for shape in _SHAPES[:-1]]
+    if rating in SHAPE_RATINGS:
+        worst = [max(difference) for difference in differences]
+        mine = worst[SHAPE_RATINGS.index(rating)]
+        return mine <= MAX_DIFFERENCE and mine == min(worst)
+    if any(extra <= MAX_DIFFERENCE for _, extra in differences):
+        return False  # one of ours with ink missing
+    shape = _put_together(rating)
+    return shape is not None and max(_difference(line, shape)) <= MAX_DIFFERENCE
+
+
+def _put_together(rating: str) -> Optional[np.ndarray]:
+    """The shape of a rating we do not make, from the digits of ours. None if we have no shape for a digit in its place."""
+    parts = []
+    for place, (start, end) in {0: (0, 19), 2: (19, 37), 3: (37, SHAPE_COLS)}.items():
+        same = [shape[:, start:end] for known, shape in zip(SHAPE_RATINGS, _SHAPES) if known[place] == rating[place]]
+        if len(rating) != 4 or not same:
+            return None
+        parts.append(same[0])
+    return np.hstack(parts)
+
+
+def _line_up(spot: np.ndarray) -> Optional[np.ndarray]:
+    """The ink of the rating line in the size and position of the shapes, found by its "MFD"."""
+    gray = cv2.cvtColor(spot, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    size = max(9, spot.shape[0] * 3 // 7 | 1)
+    paper = cv2.GaussianBlur(cv2.morphologyEx(gray, cv2.MORPH_CLOSE, np.ones((size, size), np.uint8)), (0, 0), size / 4)
+    ink = cv2.GaussianBlur(np.maximum(paper - gray, 0), (0, 0), 0.8)
+    unit, border = _SHAPES[-1], 6
+    found = (0.0, 0.0, 0.0, 0.0)
+    for scale in SHAPE_SCALES:
+        small = cv2.resize(ink, None, fx=1 / scale, fy=1 / scale, interpolation=cv2.INTER_AREA)
+        small = cv2.copyMakeBorder(small, border, border, border, border, cv2.BORDER_REPLICATE)
+        if small.shape[0] < SHAPE_ROWS or small.shape[1] < SHAPE_COLS:
+            return None
+        _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(small, unit, cv2.TM_CCOEFF_NORMED))
+        found = max(found, (score, scale, (x - border) * scale, (y - border) * scale))
+    _, scale, x, y = found
+    if not scale:
+        return None
+    place = np.array([[scale, 0, x], [0, scale, y]], np.float32)
+    try:
+        _, place = cv2.findTransformECC(unit, ink, place, cv2.MOTION_AFFINE, (3, 50, 1e-4))
+    except cv2.error:  # no "MFD" to line up with
+        return None
+    place = place.copy()
+    place[:, 2] -= place[:, 0] * SHAPE_COLS
+    return cv2.warpAffine(ink, place, (2 * SHAPE_COLS, SHAPE_ROWS), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
+def _difference(line: np.ndarray, digits: np.ndarray) -> Tuple[float, float]:
+    """Most ink missing and most ink too much in any 3 x 3 spot of the digits. Even light and blur are taken out first."""
+    y, x = np.mgrid[-1 : 1 : SHAPE_ROWS * 1j, -1 : 1 : 2 * SHAPE_COLS * 1j].astype(np.float32)
+    shape = np.hstack([digits, _SHAPES[-1]])
+    best = (math.inf, math.inf, math.inf)
+    for blur in (0, 0.8, 1.3, 1.8):
+        soft = cv2.GaussianBlur(shape, (0, 0), blur) if blur else shape
+        parts = np.stack([soft, soft * x, soft * y, np.ones_like(soft)], axis=-1).reshape(-1, 4)
+        ink, across, down, rest = np.linalg.lstsq(parts, line.reshape(-1), rcond=None)[0]
+        strength = np.maximum(ink + across * x + down * y, 0.05 * max(ink, 1e-3))
+        gap = (((line - rest) / strength - soft) / soft.max())[2:24, 2:SHAPE_COLS]
+        spots = cv2.blur(gap, (3, 3))
+        best = min(best, (float((gap**2).mean()), float(-spots.min()), float(spots.max())))
+    return best[1], best[2]

@@ -2,6 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
+from capqc import capacitor_reader
 from capqc.capacitor_reader import CapacitorReader
 from capqc.contracts import Frame, Status
 
@@ -107,6 +108,62 @@ def test_two_side_by_side_are_returned_twice(reader, sample):
     assert results[0].track_id != results[1].track_id
 
 
+TOUCHING = {  # places on the belt for capacitors 300 long and 141 wide
+    "side by side": [(700, 400, 0), (700, 541, 0)],
+    "side by side, moved a little": [(700, 400, 0), (800, 541, 0)],
+    "side by side, moved half": [(700, 400, 0), (850, 541, 0)],
+    "end to end": [(500, 400, 0), (799, 400, 0)],
+    "at a corner": [(500, 400, 0), (760, 460, -40)],
+    "T": [(500, 400, 0), (718, 400, 90)],
+    "three": [(700, 300, 0), (700, 441, 0), (700, 582, 0)],
+}
+
+
+@pytest.mark.parametrize("places", TOUCHING.values(), ids=TOUCHING.keys())
+@pytest.mark.parametrize("rating", ["2.50", "4.00"])
+def test_touching_capacitors_are_one_amber(reader, sample, rating, places):
+    photo = sample(f"belt_{rating}.jpg")
+    images = [on_belt(reader, photo, [(x + 10 * i, y, a) for x, y, a in places]) for i in range(12)]
+    results = play(reader, images + [np.full_like(images[0], CLOTH)] * 12)
+    assert [(r.status, r.rating, r.reason) for r in results] == [(Status.AMBER, None, "Capacitors are touching")]
+
+
+def test_touching_is_reported_only_after_the_usual_number_of_frames(reader, sample):
+    image = on_belt(reader, sample("belt_2.50.jpg"), TOUCHING["side by side"])
+    empty = np.full_like(image, CLOTH)
+    assert play(reader, [image] * 5 + [empty] * 12) == []
+    assert [r.frames for r in play(reader, [image] * 20)] == [5]
+
+
+def test_four_in_a_row_are_amber_once_the_size_is_known(reader, sample):
+    photo = sample("belt_2.50.jpg")
+    assert play(reader, [on_belt(reader, photo, [(700, 500, 0)])] * 6)[0].status is Status.GREEN
+    row = on_belt(reader, photo, [(700, 250 + 141 * i, 0) for i in range(4)])
+    results = play(reader, [np.full_like(row, CLOTH)] * 12 + [row] * 12)
+    assert [(r.status, r.reason) for r in results] == [(Status.AMBER, "Capacitors are touching")]
+
+
+def test_single_capacitor_wires_and_cut_off_shapes_are_not_touching(reader, sample):
+    for name in ["belt_2.00", "belt_2.25", "belt_2.50", "belt_3.15", "belt_4.00", "cap_base", "cap_wire_end", "cap_blank_side"]:
+        assert not any(body.touching for body in reader._find(sample(f"{name}.jpg"))), name
+    photo = sample("belt_2.50.jpg")
+    for angle in range(0, 180, 15):
+        (body,) = reader._find(on_belt(reader, photo, [(800, 500, angle)]))
+        assert not body.touching
+    for light in np.arange(0.7, 1.2, 0.02):  # in weak light the dark side of the body is not white any more
+        dim = cv2.convertScaleAbs(sample("belt_2.50.jpg"), alpha=float(light))
+        assert not any(body.touching for body in reader._find(dim)), light
+    cut_off = on_belt(reader, photo, [(100, 400, 0), (100, 541, 0)])
+    assert reader._find(cut_off) == []
+    random = np.random.default_rng(0)
+    for _ in range(20):  # 12 loose wires in a heap
+        belt = np.full((1000, 1600, 3), CLOTH, np.uint8)
+        for _ in range(12):
+            path = np.array([800, 500]) + np.cumsum(random.normal(0, 30, (12, 2)), axis=0)
+            cv2.polylines(belt, [path.astype(np.int32)], False, (215, 215, 215), 12, cv2.LINE_AA)
+        assert not any(body.touching for body in reader._find(belt))
+
+
 def test_reset_starts_again(reader, sample):
     image = sample("belt_2.25.jpg")
     first = play(reader, [image] * 5)
@@ -118,15 +175,56 @@ def test_reset_starts_again(reader, sample):
     assert {o.status for o in reader.overlays()} == {Status.GREEN}
 
 
+# Damaged print, real models
+
+
+def with_spot(image, x, y, sigma, strength=1.4):
+    rows, cols = np.mgrid[0 : image.shape[0], 0 : image.shape[1]]
+    spot = np.clip(strength * np.exp(-((cols - x) ** 2 + (rows - y) ** 2) / (2 * sigma**2)), 0, 1)[..., None]
+    return (image * (1 - spot) + 255 * spot).astype(np.uint8)
+
+
+@pytest.mark.parametrize("sigma", [5, 8.6, 14, 25])
+def test_glare_on_the_5_is_never_another_rating(reader, sample, sigma):
+    (result,) = play(reader, [with_spot(sample("belt_2.50.jpg"), 825, 1372, sigma)] * 6)
+    assert result.rating in (None, "2.50")
+    if sigma == 8.6:  # both models read 2.00 here
+        assert (result.status, result.reason) == (Status.AMBER, "Rating is damaged, covered or not ours")
+
+
+@pytest.mark.parametrize("claim", ["2.00", "2.25", "2.90", "3.15"])
+def test_text_that_does_not_fit_the_ink_does_not_vote(cfg, primary, finder, fake, make_line, sample, claim):
+    class Liar:
+        read = staticmethod(primary.read)
+
+        def read_line(self, image):
+            return make_line(f"{claim} MFD")
+
+    reader = CapacitorReader(cfg, Liar(), Liar(), finder)
+    (result,) = play(reader, [sample("belt_2.50.jpg")] * 6)
+    assert (result.status, result.rating) == (Status.AMBER, None)
+
+
+def test_printed_rating_we_do_not_make_is_red(cfg, primary, backup, finder, sample):
+    """2.50 and 2.00 are taken off the list, so their real print is a clear rating that we do not make."""
+    cfg["ratings"] = ["2.25", "3.15", "4.00"]
+    for rating in ("2.50", "2.00"):
+        reader = CapacitorReader(cfg, primary, backup, finder)
+        (result,) = play(reader, [sample(f"belt_{rating}.jpg")] * 6)
+        assert (result.status, result.rating, result.reason) == (Status.RED, rating, "Unknown rating")
+
+
 # Decisions, with stand-ins for the models
 
 
 @pytest.fixture
-def decide(cfg, fake, make_line, sample):
+def decide(cfg, fake, make_line, sample, monkeypatch):
     """Shows one real photo for 6 frames with made-up reading results: text or (text, confidence).
 
-    The first frame only starts the track, so 5 are read.
+    The first frame only starts the track, so 5 are read. The made-up text does not match the ink of the photo, so the
+    ink check is off here. It has its own tests with real models.
     """
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: True)
 
     def run(first, second=None, frames=6, config=None):
         def answers(values):
@@ -189,7 +287,8 @@ def test_too_small_is_not_read(decide, cfg):
     assert (result.status, result.reason) == (Status.AMBER, "Too small in the picture")
 
 
-def test_capacitor_that_leaves_too_early_is_amber(cfg, fake, make_line, sample):
+def test_capacitor_that_leaves_too_early_is_amber(cfg, fake, make_line, sample, monkeypatch):
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: True)
     reader = CapacitorReader(cfg, fake(make_line("2.50 MFD")), fake(), fake(lines=[make_line("+/-5%")]))
     empty = np.full((2576, 1190, 3), CLOTH, np.uint8)
     (result,) = play(reader, [sample("belt_2.50.jpg")] * 3 + [empty] * 12)

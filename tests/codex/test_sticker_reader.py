@@ -42,12 +42,42 @@ def test_overlay_is_on_the_text_when_the_box_is_upside_down(cfg, primary, backup
 def test_no_sticker(cfg, primary, backup, sample, name):
     reader = StickerReader(cfg, primary, backup)
     image = sample(name)
-    assert play(reader, image, 14) == []
+    assert play(reader, image, cfg["sticker"]["no_sticker_frames"] - 1) == []
     (result,) = play(reader, image, 1)
     assert (result.status, result.sticker_found, result.reason) == (Status.RED, False, "No sticker")
 
 
+def test_covered_decimal_is_not_green(cfg, primary, backup, sample):
+    image = sample(STICKER)
+    cv2.rectangle(image, (1204, 568), (1230, 640), (235, 235, 235), -1)
+    (result,) = play(StickerReader(cfg, primary, backup), image, 6)
+    assert (result.status, result.reason) == (Status.AMBER, "Rating not clear")
+
+
+@pytest.mark.parametrize("quarter_turns", [0, 1, 2, 3])
+@pytest.mark.parametrize("text", ["3.15 MFD", None])
+def test_second_sticker_in_any_direction(cfg, primary, backup, sample, text, quarter_turns):
+    label = sample(STICKER)[540:1000, 1080:1900]
+    other = label.copy()
+    if text:
+        paper = [int(v) for v in np.median(label[20:30, 30:400].reshape(-1, 3), axis=0)]
+        cv2.rectangle(other, (30, 30), (400, 95), paper, -1)
+        cv2.putText(other, text, (40, 85), cv2.FONT_HERSHEY_SIMPLEX, 1.9, (20, 20, 20), 4, cv2.LINE_AA)
+    other = np.rot90(other, quarter_turns)
+    image = np.full((900, 1900, 3), 120, np.uint8)
+    image[40:500, 40:860] = label
+    image[40 : 40 + other.shape[0], 930 : 930 + other.shape[1]] = other
+    (result,) = play(StickerReader(cfg, primary, backup), image, 6)
+    assert (result.status is Status.GREEN) == (text is None), result
+
+
 # Decisions, with stand-ins for the models
+
+
+def test_rating_with_one_decimal_is_amber(cfg, fake, make_line):
+    reader = StickerReader(cfg, fake(lines=[make_line("2.5 MFD"), make_line("QTY: 50 No's")]), fake())
+    (result,) = play(reader, np.zeros((60, 100, 3), np.uint8), 6)
+    assert (result.status, result.rating_value, result.reason) == (Status.AMBER, None, "Rating not clear")
 
 
 def test_only_the_rating_is_unreadable(cfg, fake, make_line):

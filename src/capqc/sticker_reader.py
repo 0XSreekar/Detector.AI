@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from decimal import Decimal
 from typing import List, Optional
 
 import cv2
@@ -42,7 +43,7 @@ class StickerReader:
         else:
             self._empty = 0
             self._reads.append(read)
-        self._result = self._decide(read)
+        self._result = self._decide(read, frame.image)
         return self._result
 
     def overlays(self) -> List[Overlay]:
@@ -82,13 +83,26 @@ class StickerReader:
         same = (read.rating_value, read.quantity) == (again.rating_value, again.quantity)
         return TextLine(second.text, second.confidence, line.polygon) if same or not _found(read) else None
 
-    def _decide(self, last: ParsedSticker) -> Optional[LabelRead]:
+    def _other_sticker(self, image: np.ndarray, pair: tuple) -> bool:
+        """Looks once in the direction that was not needed so far for another rating or quantity."""
+        turned = np.ascontiguousarray(np.rot90(image, self._turns[-1]))
+        reads = [parse_sticker([sure]) for line in self._primary.read(turned) if (sure := self._sure(line, turned))]
+        # Our own sticker read upside down can look like "2.0", so only a full rating counts.
+        ratings = {r.rating_value for r in reads if r.rating_value is not None and _two_decimals(r.rating_value)}
+        quantities = {r.quantity for r in reads if r.quantity is not None}
+        return bool(ratings - {pair[0]} or quantities - {pair[1]})
+
+    def _decide(self, last: ParsedSticker, image: np.ndarray) -> Optional[LabelRead]:
         full = Counter((r.rating_value, r.quantity) for r in self._reads if _found(r) == 2)
         pair, votes = full.most_common(1)[0] if full else (None, 0)
         if votes >= self._cfg["agree"]:
             agreed = [r for r in self._reads if (r.rating_value, r.quantity) == pair]
-            sure = min(r.confidence for r in agreed)
-            return LabelRead(Status.GREEN, True, *pair, agreed[-1].raw_text, sure, "Sticker read", self._used_backup)
+            sure, text = min(r.confidence for r in agreed), agreed[-1].raw_text
+            if not _two_decimals(pair[0]):
+                return LabelRead(Status.AMBER, True, None, None, text, 0.0, "Rating not clear", self._used_backup)
+            if self._other_sticker(image, pair):
+                return LabelRead(Status.AMBER, True, None, None, text, 0.0, "Two different stickers", self._used_backup)
+            return LabelRead(Status.GREEN, True, *pair, text, sure, "Sticker read", self._used_backup)
         if self._empty >= self._cfg["no_sticker_frames"] and not self._reads:
             return LabelRead(Status.RED, False, None, None, last.raw_text, 0.0, "No sticker", self._used_backup)
         if len(self._reads) < self._cfg["frames"] and self._empty < self._cfg["no_sticker_frames"]:
@@ -101,6 +115,11 @@ class StickerReader:
 
 def _found(read: ParsedSticker) -> int:
     return (read.rating_value is not None) + (read.quantity is not None)
+
+
+def _two_decimals(rating: Decimal) -> bool:
+    """Our stickers print 2.50. A 2.5 has lost a digit."""
+    return rating.as_tuple().exponent == -2
 
 
 def _straighten(image: np.ndarray, polygon: np.ndarray) -> np.ndarray:
