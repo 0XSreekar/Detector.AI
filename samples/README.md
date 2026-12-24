@@ -1,0 +1,25 @@
+# Samples
+
+Photos taken by hand. None is from a moving belt or from the final camera position. Use them for tests, not for training.
+
+| File | True value |
+|---|---|
+| `belt_2.00.jpg` | 2.00 MFD, a second capacitor partly in view |
+| `belt_2.25.jpg` | 2.25 MFD |
+| `belt_2.50.jpg` | 2.50 MFD |
+| `belt_3.15.jpg` | 3.15 MFD, two others partly in view |
+| `belt_4.00.jpg` | 4.00 MFD, blue wires |
+| `cap_2.00_a.jpg` | 2.00 MFD, in a hand |
+| `cap_2.50_a.jpg` | 2.50 MFD, in a hand, print horizontal |
+| `cap_2.50_b.jpg` | 2.50 MFD, in a hand, glare beside the rating |
+| `cap_3.15_a.jpg` | 3.15 MFD, in a hand |
+| `cap_4.00_a.jpg` | 4.00 MFD, in a hand |
+| `cap_blank_side.jpg` | No rating visible. Must not be Green |
+| `cap_base.jpg` | Base with raised logo. No rating |
+| `cap_wire_end.jpg` | Wire end. No rating |
+| `sticker_2.50_qty50.jpg` | Sticker: 2.50 MFD, QTY 50 No's |
+| `box_qr_end.jpg` | Box end with a QR code. No sticker |
+| `box_long_side_a.jpg` | Long side. No sticker |
+| `box_long_side_b.jpg` | Long side. No sticker |
+| `box_open_5.jpg` | Open box, 5 capacitors, one of each type |
+| `box_full_50.jpg` | Factory box, 50 capacitors, 10 rows of 5 |

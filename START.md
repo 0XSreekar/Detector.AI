@@ -1,0 +1,75 @@
+# Start here
+
+One phone above the belt does everything. No second camera.
+
+## Step 1: install and sign in (Mac 1, once)
+
+Needs Homebrew and Node.
+
+```bash
+brew install python@3.12 gh ffmpeg scrcpy
+brew install --cask android-platform-tools antigravity-cli
+npm install -g @openai/codex
+
+gh auth login      # GitHub
+agy                # Antigravity: sign in, then close it
+codex login        # Codex: choose "Sign in with ChatGPT", never an API key
+```
+
+On the phone: Settings > About phone > Software information, tap **Build number** 7 times. In Developer options, turn on **USB debugging**. Connect the cable and tap **Allow**. Turn it off when the project is finished.
+
+## Step 2: start the build
+
+1. Unzip `qc-opus.zip` and open the `qc-opus` folder in Claude Code.
+2. Type `/model opus`.
+3. Paste everything in the box in `PROMPT.md`.
+
+Opus starts Antigravity, Codex and Sonnet by itself.
+
+## Step 3: choose the camera position (while it builds)
+
+Put one capacitor under the phone, print up, in strong light. The phone is 75 cm above it.
+
+```bash
+scrcpy --video-source=camera --camera-facing=back --camera-size=3840x2160 --camera-zoom=3 --video-codec=h265 --video-bit-rate=40M --no-audio --time-limit=10 --record=test_75cm.mp4
+```
+
+Open the video, pause it and zoom in on the rating.
+
+| Result | Use this position for everything |
+|---|---|
+| Rating is sharp | **A:** 75 cm, zoom 3 |
+| Rating is blurry | **B:** about 28 cm, zoom 1. Set `zoom: 1.0` in `config/config.yaml` |
+
+Fix the phone there and do not move it again. Training videos and live use must have the same height and the same zoom.
+
+## Step 4: record, label, train
+
+Follow `DATA.md`, part 1. Both people label, Mac 2 trains.
+
+On Mac 2, after BOSS invites the teammate to the GitHub repo:
+
+```bash
+brew install python@3.12
+git clone <address from Opus> qc-train
+cd qc-train
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+## Step 5: show the counting sample
+
+```bash
+python scripts/demo_count.py --sample 5 --source data/raw/box/<a video not used in training>
+python scripts/demo_count.py --sample 5 --source phone
+```
+
+The first line plays a video. The second is live from the phone.
+
+## If something stops
+
+| Problem | Do this |
+|---|---|
+| Codex or Antigravity is out of quota | Tell Opus: `Codex is not available. Use a Claude builder agent for tasks/CODEX.md.` Do not buy credits |
+| Antigravity writes no files | Open a terminal in `qc-antigravity`, run `agy` once and trust the folder. Then tell Opus to start it again |
+| The phone is not found | Run `adb devices`. If it says `unauthorized`, tap **Allow** on the phone |

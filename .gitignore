@@ -1,0 +1,10 @@
+data/
+models/
+runs/
+*.mp4
+*.pt
+*.onnx
+__pycache__/
+.venv/
+.DS_Store
+.pytest_cache/

@@ -1,0 +1,59 @@
+# All settings live here. Owner: Opus.
+
+ratings:            # exactly as printed on the capacitor
+  - "2.00"
+  - "2.25"
+  - "2.50"
+  - "3.15"
+  - "4.00"
+
+box:
+  quantity: 50
+  rows: 10
+  cols: 5
+
+capture:
+  source: "phone"          # phone, or a path to a video or image
+  width: 3840
+  height: 2160
+  zoom: 3.0                # position A, 75 cm: 3.0. Position B, about 28 cm: 1.0
+  codec: "h265"
+  bit_rate: 40000000
+  port: 27183
+
+capacitor:
+  frames: 5
+  agree: 4
+  min_confidence: 0.80     # below this the backup reader is asked
+  min_length_px: 250       # shorter than this is not read, result is AMBER
+  white_min_value: 150     # brightness of the white body on the dark belt
+  white_max_saturation: 70
+  read_length_px: 960      # the body is scaled to this length before reading
+  finder: "tiny"           # PP-OCRv6 model that finds the 5% mark
+  reader: "small"          # PP-OCRv6 model that reads the rating
+  aspect_min: 1.5          # length / width, measured 2.1 to 2.2 on our photos
+  aspect_max: 2.8
+  lost_after_frames: 10
+
+lids:
+  model: "models/lids.pt"
+  image_size: 1280
+  min_confidence: 0.40
+  frames: 5
+  agree: 4
+
+sticker:
+  frames: 5
+  agree: 4
+  min_confidence: 0.80
+  no_sticker_frames: 15
+
+scene:
+  work_width: 640
+  settle_frames: 4         # frames in a row before the scene changes
+  box_min_area: 0.20       # share of the picture covered by the box
+
+web:
+  host: "127.0.0.1"
+  port: 8000
+  video_width: 1280

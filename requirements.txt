@@ -1,0 +1,11 @@
+numpy
+opencv-python
+pyyaml
+rapidocr
+onnxruntime
+openocr-python
+ultralytics
+fastapi
+uvicorn
+pytest
+httpx
