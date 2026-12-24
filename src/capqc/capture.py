@@ -1,0 +1,298 @@
+"""Live video from the phone, a video file or one image. Always the newest frame, never a backlog."""
+from __future__ import annotations
+
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Iterator, List, Optional, Union
+
+import cv2
+import numpy as np
+
+from capqc.contracts import Frame, SourceError, VideoSource
+
+IMAGE_FPS = 30.0
+START_SECONDS = 15.0  # the phone needs a moment to start the server and the camera
+STALL_SECONDS = 10.0  # no new frame for this long means the source has stopped
+SERVER_ON_PHONE = "/data/local/tmp/capqc-scrcpy-server.jar"
+FFMPEG_FORMAT = {"h265": "hevc", "h264": "h264"}
+
+
+class _NewestFrame:
+    """Runs `read` in a thread and hands out only its newest picture. `read` returns None at the end."""
+
+    def __init__(self, read: Callable[[], Optional[np.ndarray]], stop: Callable[[], None] = lambda: None) -> None:
+        self._read = read
+        self._stop = stop
+        self._changed = threading.Condition()
+        self._frame: Optional[Frame] = None
+        self._error: Optional[Exception] = None
+        self._ended = False
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name="capture", daemon=True)
+
+    def start(self) -> "_NewestFrame":
+        if not self._thread.ident:
+            self._thread.start()
+        return self
+
+    def _run(self) -> None:
+        index = 0
+        try:
+            while not self._closed:
+                image = self._read()
+                if image is None:
+                    break
+                with self._changed:
+                    self._frame = Frame(image, index, time.monotonic())
+                    self._changed.notify_all()
+                index += 1
+        except Exception as error:  # handed to the caller of frames(), never lost in the thread
+            self._error = error
+        with self._changed:
+            self._ended = True
+            self._changed.notify_all()
+
+    def frames(self) -> Iterator[Frame]:
+        self.start()
+        last = -1
+        while True:
+            with self._changed:
+                fresh = self._changed.wait_for(
+                    lambda: self._ended or self._closed or (self._frame is not None and self._frame.index > last),
+                    STALL_SECONDS,
+                )
+                frame, ended, error = self._frame, self._ended, self._error
+            if self._closed:
+                return
+            if not fresh:
+                raise SourceError(f"No new picture for {STALL_SECONDS:.0f} seconds. The video has stopped.")
+            if frame is not None and frame.index > last:
+                last = frame.index
+                yield frame
+            elif ended:
+                if error is not None:
+                    raise error if isinstance(error, SourceError) else SourceError(str(error)) from error
+                return
+
+    def close(self) -> None:
+        self._closed = True
+        with self._changed:
+            self._changed.notify_all()
+        self._stop()
+        if self._thread.ident:
+            self._thread.join(timeout=5)
+
+
+def open_source(spec: Union[str, Path], cfg: dict, zoom: Optional[float] = None) -> VideoSource:
+    """`"phone"`, or a path to a video or an image. `zoom` replaces the zoom in the settings (phone only)."""
+    if str(spec) == "phone":
+        return _open_phone(cfg["capture"], zoom)
+    path = Path(spec).expanduser()
+    if not path.is_file():
+        raise SourceError(f"File not found: {path}")
+    return _open_image(path) if cv2.haveImageReader(str(path)) else _open_video(path)
+
+
+def _pacer(fps: float) -> Callable[[], None]:
+    """Each call waits until the next frame is due, so a file plays at its real speed."""
+    start: Optional[float] = None
+    count = 0
+
+    def wait() -> None:
+        nonlocal start, count
+        start = time.monotonic() if start is None else start
+        time.sleep(max(0.0, start + count / fps - time.monotonic()))
+        count += 1
+
+    return wait
+
+
+def _open_image(path: Path) -> _NewestFrame:
+    image = cv2.imread(str(path))
+    if image is None:
+        raise SourceError(f"Cannot read this image: {path}")
+    wait = _pacer(IMAGE_FPS)
+
+    def read() -> np.ndarray:
+        wait()
+        return image.copy()  # the caller may draw on it
+
+    return _NewestFrame(read)
+
+
+def _open_video(path: Path) -> _NewestFrame:
+    video = cv2.VideoCapture(str(path))
+    ok, first = video.read()
+    if not ok:
+        raise SourceError(f"Cannot read this video: {path}")
+    fps = video.get(cv2.CAP_PROP_FPS)
+    wait = _pacer(fps if 1 <= fps <= 240 else IMAGE_FPS)
+    waiting = [first]
+
+    def read() -> Optional[np.ndarray]:
+        image = waiting.pop() if waiting else video.read()[1]
+        if image is not None:
+            wait()
+        return image
+
+    return _NewestFrame(read)
+
+
+# Phone: scrcpy's standalone server, see "Standalone server" in scrcpy's doc/develop.md
+
+
+def _tool(name: str, install: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise SourceError(f"{name} is not installed. Run: {install}")
+    return path
+
+
+def _run(*args: str) -> str:
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=START_SECONDS)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SourceError(f"Command failed: {' '.join(args)}: {error}") from error
+    if done.returncode != 0:
+        raise SourceError(f"Command failed: {' '.join(args)}: {(done.stderr or done.stdout).strip()}")
+    return done.stdout
+
+
+def _find_phone(adb: str) -> str:
+    """Serial number of the one phone that is ready."""
+    rows = [line.split() for line in _run(adb, "devices").splitlines()[1:]]
+    states = {row[0]: row[1] for row in rows if len(row) >= 2}
+    ready = [serial for serial, state in states.items() if state == "device"]
+    if len(ready) == 1:
+        return ready[0]
+    if ready:
+        raise SourceError(f"{len(ready)} phones are connected. Leave only the camera phone connected.")
+    if "unauthorized" in states.values():
+        raise SourceError("The phone has not allowed this Mac. Unlock the phone and tap Allow.")
+    if states:
+        raise SourceError(f"The phone is not ready ({', '.join(states.values())}). Unplug the cable and connect it again.")
+    raise SourceError("No phone found. Connect the cable and turn on USB debugging.")
+
+
+def _server_file(scrcpy: str) -> tuple[Path, str]:
+    """The server that came with the installed scrcpy, and its exact version. The two must match."""
+    found = re.search(r"^scrcpy v?(\d\S*)", _run(scrcpy, "--version"), re.MULTILINE)
+    if not found:
+        raise SourceError("Cannot read the version from: scrcpy --version")
+    server = Path(scrcpy).resolve().parents[1] / "share" / "scrcpy" / "scrcpy-server"
+    if not server.is_file():
+        raise SourceError(f"scrcpy server file not found: {server}")
+    return server, found.group(1)
+
+
+def _server_command(adb: str, serial: str, version: str, capture: dict, zoom: float) -> List[str]:
+    return [
+        adb, "-s", serial, "shell", f"CLASSPATH={SERVER_ON_PHONE}",
+        "app_process", "/", "com.genymobile.scrcpy.Server", version,
+        "tunnel_forward=true", "audio=false", "control=false", "cleanup=false", "raw_stream=true",
+        "video_source=camera", "camera_facing=back",
+        f"camera_size={capture['width']}x{capture['height']}", f"camera_zoom={zoom}",
+        f"video_codec={capture['codec']}", f"video_bit_rate={capture['bit_rate']}",
+    ]  # fmt: skip
+
+
+def _decoder_command(ffmpeg: str, capture: dict) -> List[str]:
+    return [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-flags", "low_delay", "-probesize", "32",
+        "-f", FFMPEG_FORMAT[capture["codec"]], "-i", "pipe:0",
+        # crop changes nothing at the right size, and stops with an error if the phone sends a smaller or turned picture
+        "-vf", f"crop={capture['width']}:{capture['height']}",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+    ]  # fmt: skip
+
+
+def _connect(port: int, server: subprocess.Popen) -> Optional[socket.socket]:
+    """adb accepts the connection before the server listens, so only the first byte proves that video arrives."""
+    deadline = time.monotonic() + START_SECONDS
+    while time.monotonic() < deadline and server.poll() is None:
+        try:
+            stream = socket.create_connection(("127.0.0.1", port), timeout=START_SECONDS)
+        except OSError:
+            time.sleep(0.1)
+            continue
+        try:
+            if stream.recv(1, socket.MSG_PEEK):
+                stream.settimeout(None)
+                return stream
+        except OSError:
+            pass
+        stream.close()
+        time.sleep(0.1)
+    return None
+
+
+def _why_no_video(scrcpy: str, serial: str, size: str, log: str) -> str:
+    try:
+        listed = re.findall(r"\b\d{3,5}x\d{3,5}\b", _run(scrcpy, "-s", serial, "--list-camera-sizes"))
+    except SourceError:
+        listed = []
+    if listed and size not in listed:
+        return f"The phone camera does not support {size}. It supports: {', '.join(dict.fromkeys(listed))}"
+    return f"The phone did not start its camera at {size}. Message from the phone: {log or 'none'}"
+
+
+def _open_phone(capture: dict, zoom: Optional[float]) -> _NewestFrame:
+    if capture["codec"] not in FFMPEG_FORMAT:
+        raise SourceError(f"capture.codec must be one of {', '.join(FFMPEG_FORMAT)}, found {capture['codec']!r}")
+    adb = _tool("adb", "brew install --cask android-platform-tools")
+    scrcpy = _tool("scrcpy", "brew install scrcpy")
+    ffmpeg = _tool("ffmpeg", "brew install ffmpeg")
+    serial = _find_phone(adb)
+    server_file, version = _server_file(scrcpy)
+    width, height, port = capture["width"], capture["height"], capture["port"]
+
+    log = tempfile.TemporaryFile()
+    processes: List[subprocess.Popen] = []
+    stream: Optional[socket.socket] = None
+
+    def log_text() -> str:
+        log.seek(0)
+        return " | ".join(log.read().decode(errors="replace").split("\n")[-6:]).strip(" |")
+
+    def stop() -> None:
+        if stream is not None:
+            stream.close()
+        for process in processes:
+            process.kill()
+            process.wait()
+        # The server on the phone ends by itself when its connection closes.
+        subprocess.run([adb, "-s", serial, "forward", "--remove", f"tcp:{port}"], capture_output=True)
+
+    _run(adb, "-s", serial, "push", str(server_file), SERVER_ON_PHONE)
+    _run(adb, "-s", serial, "forward", f"tcp:{port}", "localabstract:scrcpy")
+    try:
+        command = _server_command(adb, serial, version, capture, capture["zoom"] if zoom is None else zoom)
+        processes.append(subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log))
+        stream = _connect(port, processes[0])
+        if stream is None:
+            raise SourceError(_why_no_video(scrcpy, serial, f"{width}x{height}", log_text()))
+        decoder = subprocess.Popen(
+            _decoder_command(ffmpeg, capture), stdin=stream, stdout=subprocess.PIPE, stderr=log, bufsize=0
+        )
+        processes.append(decoder)
+    except BaseException:
+        stop()
+        raise
+
+    def read() -> np.ndarray:
+        image = np.empty((height, width, 3), np.uint8)
+        left = memoryview(image).cast("B")
+        while left:
+            got = decoder.stdout.readinto(left)
+            if not got:
+                raise SourceError(f"The phone video has stopped. {log_text()}".strip())
+            left = left[got:]
+        return image
+
+    return _NewestFrame(read, stop).start()  # start now, so no backlog builds up in the pipes
