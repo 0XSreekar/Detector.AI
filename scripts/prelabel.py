@@ -7,6 +7,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -117,33 +118,63 @@ def _draw_preview(
     return out
 
 
-def _load_managed_outputs(summary_path: Path, output_dir: Path) -> set[Path]:
-    """Return resolved paths previously created by prelabel.py according to prelabel_summary.json."""
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _check_unique_stems(images: Sequence[Path]) -> None:
+    seen_by_stem: Dict[str, Path] = {}
+    for img_path in images:
+        key = img_path.stem.casefold()
+        prev = seen_by_stem.get(key)
+        if prev is not None:
+            raise ValueError(
+                f"Duplicate image stem '{img_path.stem}': {prev.name} and {img_path.name} "
+                "would share the same label file."
+            )
+        seen_by_stem[key] = img_path
+
+
+def _load_managed_outputs(
+    summary_path: Path,
+    output_dir: Path,
+) -> Tuple[Dict[Path, Tuple[Optional[str], Dict[str, object]]], set[Path]]:
+    """Return previously written labels (path -> (sha256_or_None, entry)) and previews."""
     if not summary_path.is_file():
-        return set()
+        return {}, set()
     try:
         data = json.loads(summary_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return set()
+        return {}, set()
     if not isinstance(data, dict):
-        return set()
+        return {}, set()
     per_image = data.get("per_image")
     if not isinstance(per_image, list):
-        return set()
+        return {}, set()
 
     resolved_out = output_dir.resolve()
-    managed: set[Path] = set()
+    managed_labels: Dict[Path, Tuple[Optional[str], Dict[str, object]]] = {}
+    managed_previews: set[Path] = set()
     for entry in per_image:
         if not isinstance(entry, dict):
             continue
-        for key in ("label", "preview"):
-            rel = entry.get(key)
-            if not isinstance(rel, str) or not rel.strip():
-                continue
-            candidate = (output_dir / rel).resolve()
+        rel_lbl = entry.get("label")
+        if isinstance(rel_lbl, str) and rel_lbl.strip():
+            candidate = (output_dir / rel_lbl).resolve()
             if candidate.is_relative_to(resolved_out):
-                managed.add(candidate)
-    return managed
+                raw_hash = entry.get("label_sha256")
+                recorded_hash = (
+                    raw_hash.strip()
+                    if isinstance(raw_hash, str) and raw_hash.strip()
+                    else None
+                )
+                managed_labels[candidate] = (recorded_hash, dict(entry))
+        rel_prev = entry.get("preview")
+        if isinstance(rel_prev, str) and rel_prev.strip():
+            candidate = (output_dir / rel_prev).resolve()
+            if candidate.is_relative_to(resolved_out):
+                managed_previews.add(candidate)
+    return managed_labels, managed_previews
 
 
 def prelabel_images(
@@ -157,11 +188,14 @@ def prelabel_images(
     overwrite: bool = False,
 ) -> Dict[str, object]:
     """Run YOLO prediction on each image and write YOLO .txt labels + classes.txt."""
+    _check_unique_stems(images)
+
     labels_dir = output_dir / "labels"
     previews_dir = output_dir / "previews"
     classes_path = output_dir / "classes.txt"
     summary_path = output_dir / "prelabel_summary.json"
 
+    protected_labels: Dict[Path, Dict[str, object]] = {}
     if not overwrite:
         existing_conflicts: List[Path] = []
         for path in (classes_path, summary_path):
@@ -180,15 +214,21 @@ def prelabel_images(
                 f"Output already exists (e.g. {existing_conflicts[0]}). Pass --overwrite to replace."
             )
     else:
-        managed = _load_managed_outputs(summary_path, output_dir)
+        managed_labels, managed_previews = _load_managed_outputs(summary_path, output_dir)
         unmanaged_conflicts: List[Path] = []
         for img_path in images:
             lbl = labels_dir / f"{img_path.stem}.txt"
-            if lbl.exists() and lbl.resolve() not in managed:
-                unmanaged_conflicts.append(lbl)
+            if lbl.exists():
+                resolved_lbl = lbl.resolve()
+                if resolved_lbl not in managed_labels:
+                    unmanaged_conflicts.append(lbl)
+                else:
+                    recorded_hash, prev_entry = managed_labels[resolved_lbl]
+                    if recorded_hash is None or _sha256_file(lbl) != recorded_hash:
+                        protected_labels[resolved_lbl] = prev_entry
             if save_previews:
                 prev = previews_dir / img_path.name
-                if prev.exists() and prev.resolve() not in managed:
+                if prev.exists() and prev.resolve() not in managed_previews:
                     unmanaged_conflicts.append(prev)
         if unmanaged_conflicts:
             raise FileExistsError(
@@ -209,9 +249,24 @@ def prelabel_images(
 
     total_by_class: Counter[str] = Counter()
     empty_images = 0
+    kept_labels = 0
     per_image: List[Dict[str, object]] = []
 
     for img_path in images:
+        label_path = labels_dir / f"{img_path.stem}.txt"
+        resolved_lbl = label_path.resolve()
+        if resolved_lbl in protected_labels:
+            prev_entry = dict(protected_labels[resolved_lbl])
+            prev_counts = prev_entry.get("counts")
+            if isinstance(prev_counts, dict):
+                for cls_name, cnt in prev_counts.items():
+                    total_by_class[str(cls_name)] += int(cnt)
+            if int(prev_entry.get("total", 0)) == 0:
+                empty_images += 1
+            per_image.append(prev_entry)
+            kept_labels += 1
+            continue
+
         image = cv2.imread(str(img_path))
         if image is None:
             raise ValueError(f"Could not read image: {img_path}")
@@ -249,11 +304,11 @@ def prelabel_images(
         if not lines:
             empty_images += 1
 
-        label_path = labels_dir / f"{img_path.stem}.txt"
         label_path.write_text(
             "\n".join(lines) + ("\n" if lines else ""),
             encoding="utf-8",
         )
+        label_hash = _sha256_file(label_path)
         if save_previews:
             preview = _draw_preview(image, drawn_boxes, names_map)
             cv2.imwrite(str(previews_dir / img_path.name), preview)
@@ -261,6 +316,7 @@ def prelabel_images(
         entry: Dict[str, object] = {
             "image": img_path.name,
             "label": str(label_path.relative_to(output_dir)),
+            "label_sha256": label_hash,
             "counts": dict(sorted(img_counts.items())),
             "total": len(lines),
         }
@@ -268,9 +324,13 @@ def prelabel_images(
             entry["preview"] = str((previews_dir / img_path.name).relative_to(output_dir))
         per_image.append(entry)
 
+    if overwrite:
+        print(f"Kept {kept_labels} changed label(s) (not overwritten).")
+
     summary: Dict[str, object] = {
         "images": len(images),
         "empty_images": empty_images,
+        "kept_labels": kept_labels,
         "classes": [names_map[i] for i in ordered_ids],
         "counts_by_class": dict(sorted(total_by_class.items())),
         "per_image": per_image,
@@ -286,6 +346,7 @@ def run(args: argparse.Namespace) -> Dict[str, object]:
         raise ModelMissing(f"Counting model not trained: {model_path}")
 
     images = collect_images(Path(args.images))
+    _check_unique_stems(images)
     imgsz = int(args.imgsz) if args.imgsz is not None else int(cfg["lids"]["image_size"])
     conf = float(args.conf) if args.conf is not None else float(cfg["lids"]["min_confidence"])
     if imgsz <= 0:

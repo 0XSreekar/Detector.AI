@@ -796,3 +796,197 @@ def test_evaluate_lids_reports_right_amber_wrong_and_false_green(tmp_path: Path)
     with pytest.raises(Exception, match="Counting model not trained"):
         evaluate_lids.run(args)
     _ = (cfg, LidCounter)
+
+
+def test_split_dataset_case_variants_and_symlinks_keep_files(tmp_path: Path) -> None:
+    split_dataset = _load_script("split_dataset")
+
+    def _make_labelled(root: Path) -> None:
+        (root / "images").mkdir(parents=True)
+        (root / "labels").mkdir(parents=True)
+        for vid in ("v1", "v2"):
+            cv2.imwrite(
+                str(root / "images" / f"{vid}_f000.jpg"),
+                np.zeros((16, 16, 3), dtype=np.uint8),
+            )
+            (root / "labels" / f"{vid}_f000.txt").write_text(
+                "0 0.5 0.5 0.2 0.2\n", encoding="utf-8"
+            )
+
+    # Case-variant output directory and nested path under it (on case-insensitive FS).
+    src_case = tmp_path / "Kase"
+    _make_labelled(src_case)
+    if (tmp_path / "kase").exists():
+        assert split_dataset.main([str(src_case), "-o", str(tmp_path / "kase"), "--overwrite"]) == 1
+        assert split_dataset.main([str(src_case), "-o", str(tmp_path / "kase" / "nested"), "--overwrite"]) == 1
+        assert len(list((src_case / "labels").glob("*.txt"))) == 2
+
+    # Symlinked input images/ and labels/ pointing inside output directory.
+    real = tmp_path / "real"
+    _make_labelled(real)
+    link_in = tmp_path / "in_links"
+    link_in.mkdir()
+    (link_in / "images").symlink_to(real / "images")
+    (link_in / "labels").symlink_to(real / "labels")
+    assert split_dataset.main([str(link_in), "-o", str(real), "--overwrite"]) == 1
+    assert len(list((real / "labels").glob("*.txt"))) == 2
+
+    # Individual input image symlinked to a file inside the output folder.
+    out_target = tmp_path / "out_target"
+    (out_target / "images").mkdir(parents=True)
+    real_img = out_target / "images" / "v1_f000.jpg"
+    cv2.imwrite(str(real_img), np.zeros((16, 16, 3), dtype=np.uint8))
+    sym_in = tmp_path / "sym_file_in"
+    (sym_in / "images").mkdir(parents=True)
+    (sym_in / "labels").mkdir(parents=True)
+    (sym_in / "images" / "v1_f000.jpg").symlink_to(real_img)
+    (sym_in / "labels" / "v1_f000.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    cv2.imwrite(str(sym_in / "images" / "v2_f000.jpg"), np.zeros((16, 16, 3), dtype=np.uint8))
+    (sym_in / "labels" / "v2_f000.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    assert split_dataset.main([str(sym_in), "-o", str(out_target), "--overwrite"]) == 1
+    assert real_img.is_file()
+
+
+def test_evaluate_lids_skips_unlabeled_images_and_errors_when_none_left(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    evaluate_lids = _load_script("evaluate_lids")
+
+    ds = tmp_path / "ds"
+    img_dir = ds / "images" / "test"
+    lbl_dir = ds / "labels" / "test"
+    img_dir.mkdir(parents=True)
+    lbl_dir.mkdir(parents=True)
+    for name in ("a.jpg", "b.jpg", "empty_labeled.jpg"):
+        cv2.imwrite(str(img_dir / name), np.zeros((16, 16, 3), dtype=np.uint8))
+    (lbl_dir / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    (lbl_dir / "empty_labeled.txt").write_text("", encoding="utf-8")
+    # b.jpg has NO label file -> must be skipped, not scored as 0 lids.
+
+    data_yaml = ds / "data.yaml"
+    data_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "path": str(ds),
+                "train": "images/test",
+                "val": "images/test",
+                "test": "images/test",
+                "names": {0: "lid", 1: "empty_slot"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    records = evaluate_lids.load_records_from_dataset(data_yaml, split="test", box_quantity=5)
+    assert [r.path.name for r in records] == ["a.jpg", "empty_labeled.jpg"]
+    assert records[0].expected_count == 1
+    assert records[1].expected_count == 0
+    out = capsys.readouterr().out
+    assert "1" in out and "without label" in out.lower()
+
+    # Remove remaining label files -> must raise an error.
+    (lbl_dir / "a.txt").unlink()
+    (lbl_dir / "empty_labeled.txt").unlink()
+    with pytest.raises(ValueError, match="No labeled images left"):
+        evaluate_lids.load_records_from_dataset(data_yaml, split="test", box_quantity=5)
+
+
+def test_prelabel_keeps_edited_labels_and_rejects_duplicate_stems(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import json
+
+    prelabel = _load_script("prelabel")
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    img_a = img_dir / "a.jpg"
+    img_b = img_dir / "b.jpg"
+    img_a_png = img_dir / "a.png"
+    cv2.imwrite(str(img_a), np.zeros((64, 64, 3), dtype=np.uint8))
+    cv2.imwrite(str(img_b), np.zeros((64, 64, 3), dtype=np.uint8))
+    cv2.imwrite(str(img_a_png), np.zeros((64, 64, 3), dtype=np.uint8))
+
+    class _Res:
+        boxes = None
+
+    class _FakeModel:
+        names = {0: "lid"}
+
+        def predict(self, **kwargs: object) -> list:
+            return [_Res()]
+
+    out_dir = tmp_path / "pre_hash"
+
+    # Duplicate stems (a.jpg and a.png) must fail with a clear error.
+    with pytest.raises(ValueError, match="share the same label file"):
+        prelabel.prelabel_images(
+            images=[img_a, img_a_png],
+            output_dir=out_dir,
+            model=_FakeModel(),
+            imgsz=640,
+            conf=0.40,
+            device="cpu",
+        )
+
+    # First run writes labels and records label_sha256 hashes.
+    prelabel.prelabel_images(
+        images=[img_a, img_b],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=640,
+        conf=0.40,
+        device="cpu",
+        overwrite=False,
+    )
+    manifest = json.loads((out_dir / "prelabel_summary.json").read_text(encoding="utf-8"))
+    for entry in manifest["per_image"]:
+        assert isinstance(entry["label_sha256"], str) and len(entry["label_sha256"]) == 64
+
+    # Human edits a.txt; b.txt stays untouched.
+    edited = "0 0.5 0.5 0.1 0.1\n"
+    (out_dir / "labels" / "a.txt").write_text(edited, encoding="utf-8")
+
+    # Second run with overwrite=True keeps a.txt and overwrites b.txt.
+    summary2 = prelabel.prelabel_images(
+        images=[img_a, img_b],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=640,
+        conf=0.40,
+        device="cpu",
+        overwrite=True,
+    )
+    assert summary2["kept_labels"] == 1
+    assert (out_dir / "labels" / "a.txt").read_text(encoding="utf-8") == edited
+    assert "Kept 1" in capsys.readouterr().out
+
+    # Third run with overwrite=True STILL keeps a.txt because original hash was preserved.
+    summary3 = prelabel.prelabel_images(
+        images=[img_a, img_b],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=640,
+        conf=0.40,
+        device="cpu",
+        overwrite=True,
+    )
+    assert summary3["kept_labels"] == 1
+    assert (out_dir / "labels" / "a.txt").read_text(encoding="utf-8") == edited
+
+    # Legacy manifest without label_sha256 also protects existing label file.
+    for entry in manifest["per_image"]:
+        entry.pop("label_sha256", None)
+    (out_dir / "prelabel_summary.json").write_text(json.dumps(manifest), encoding="utf-8")
+    summary4 = prelabel.prelabel_images(
+        images=[img_a, img_b],
+        output_dir=out_dir,
+        model=_FakeModel(),
+        imgsz=640,
+        conf=0.40,
+        device="cpu",
+        overwrite=True,
+    )
+    assert summary4["kept_labels"] == 2
+    assert (out_dir / "labels" / "a.txt").read_text(encoding="utf-8") == edited

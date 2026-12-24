@@ -753,7 +753,7 @@ def fit_grid(
     )
 
 
-def _match_one_class(
+def _match_one_class_with_dist(
     indices: Sequence[int],
     detections: Sequence[Detection],
     inv_h: np.ndarray,
@@ -761,10 +761,10 @@ def _match_one_class(
     rows: int,
     cols: int,
     max_distance: float,
-) -> Tuple[Dict[int, Slot], Tuple[int, ...]]:
+) -> Tuple[Dict[int, Slot], Dict[int, float], Tuple[int, ...]]:
     """Assign detections of one class 1-to-1 to nearest grid slot within max_distance."""
     if not indices:
-        return {}, ()
+        return {}, {}, ()
     pts = np.array([[detections[i][1], detections[i][2]] for i in indices], dtype=np.float64)
     uv, w = _project_points(inv_h, pts)
 
@@ -786,14 +786,31 @@ def _match_one_class(
     used_dets: Set[int] = set()
     used_slots: Set[Slot] = set()
     mapping: Dict[int, Slot] = {}
-    for _, _, det_idx, slot in candidates:
+    dist_map: Dict[int, float] = {}
+    for dist, _, det_idx, slot in candidates:
         if det_idx in used_dets or slot in used_slots:
             continue
         used_dets.add(det_idx)
         used_slots.add(slot)
         mapping[det_idx] = slot
+        dist_map[det_idx] = dist
 
     extras = tuple(sorted(i for i in indices if i not in used_dets))
+    return mapping, dist_map, extras
+
+
+def _match_one_class(
+    indices: Sequence[int],
+    detections: Sequence[Detection],
+    inv_h: np.ndarray,
+    center_w: float,
+    rows: int,
+    cols: int,
+    max_distance: float,
+) -> Tuple[Dict[int, Slot], Tuple[int, ...]]:
+    mapping, _, extras = _match_one_class_with_dist(
+        indices, detections, inv_h, center_w, rows, cols, max_distance
+    )
     return mapping, extras
 
 
@@ -801,15 +818,22 @@ def assign(
     fit: GridFit,
     detections: Sequence[Detection],
     max_distance: float = 0.50,
+    fill_distance: float = 0.35,
 ) -> GridAssignment:
     """Match lid and empty_slot detections to slots on a fitted grid.
 
-    Each detection matches at most one slot within ``max_distance`` (in slot units,
-    default 0.50 = half a slot). Unmatched lids are returned in ``extra_lids``.
-    If a slot receives both a lid and an empty_slot, it is marked ``hidden`` rather
-    than guessing. If any outer row or column has neither lid nor hole, ``ambiguous``
-    is set to True.
+    A lid counts as filling a slot only within ``fill_distance`` (default 0.35 of slot
+    pitch). A lid between ``fill_distance`` and ``max_distance`` (default 0.50) marks
+    that slot ``hidden`` rather than ``filled`` and is not counted as an extra lid.
+    Lids beyond ``max_distance`` are returned in ``extra_lids``.
+    If a slot receives both a lid and an empty_slot, it is marked ``hidden``.
+    An outermost row or column holding no lid is accepted only when every one of its
+    slots has a hole; otherwise ``ambiguous`` is set to True.
     """
+    if fill_distance < 0.0 or max_distance < fill_distance:
+        raise ValueError(
+            f"Expected 0 <= fill_distance <= max_distance, got {fill_distance}, {max_distance}"
+        )
     if not fit.ok or fit.homography is None or fit.inv_homography is None:
         return GridAssignment(
             ok=False,
@@ -832,14 +856,20 @@ def assign(
     _, center_w_arr = _project_points(fit.inv_homography, center_xy)
     center_w = float(center_w_arr[0])
 
-    lid_to_slot, extra_lids = _match_one_class(
+    lid_to_slot, lid_dists, extra_lids = _match_one_class_with_dist(
         lid_indices, detections, fit.inv_homography, center_w, fit.rows, fit.cols, max_distance
     )
-    hole_to_slot, extra_holes = _match_one_class(
+    hole_to_slot, _, extra_holes = _match_one_class_with_dist(
         hole_indices, detections, fit.inv_homography, center_w, fit.rows, fit.cols, max_distance
     )
 
-    lid_slots = set(lid_to_slot.values())
+    confident_lid_slots: Set[Slot] = {
+        slot for det_idx, slot in lid_to_slot.items() if lid_dists[det_idx] <= fill_distance
+    }
+    borderline_lid_slots: Set[Slot] = {
+        slot for det_idx, slot in lid_to_slot.items() if lid_dists[det_idx] > fill_distance
+    }
+    lid_slots = confident_lid_slots | borderline_lid_slots
     hole_slots = set(hole_to_slot.values())
     conflict_slots = lid_slots & hole_slots
 
@@ -849,35 +879,42 @@ def assign(
     for r in range(fit.rows):
         for c in range(fit.cols):
             slot = (r, c)
-            if slot in conflict_slots:
+            if slot in conflict_slots or slot in borderline_lid_slots:
                 hidden.append(slot)
-            elif slot in lid_slots:
+            elif slot in confident_lid_slots:
                 filled.append(slot)
             elif slot in hole_slots:
                 empty.append(slot)
             else:
                 hidden.append(slot)
 
-    occupied_rows = {r for r, _ in (lid_slots | hole_slots)}
-    occupied_cols = {c for _, c in (lid_slots | hole_slots)}
-    missing_outer: List[str] = []
-    if 0 not in occupied_rows:
-        missing_outer.append("first row")
-    if (fit.rows - 1) not in occupied_rows:
-        missing_outer.append("last row")
-    if 0 not in occupied_cols:
-        missing_outer.append("first column")
-    if (fit.cols - 1) not in occupied_cols:
-        missing_outer.append("last column")
+    outer_edges: Tuple[Tuple[str, Set[Slot]], ...] = (
+        ("first row", {(0, c) for c in range(fit.cols)}),
+        ("last row", {(fit.rows - 1, c) for c in range(fit.cols)}),
+        ("first column", {(r, 0) for r in range(fit.rows)}),
+        ("last column", {(r, fit.cols - 1) for r in range(fit.rows)}),
+    )
+    ambiguous_edges: List[str] = []
+    for edge_name, edge_slots in outer_edges:
+        if edge_slots & lid_slots:
+            continue
+        if edge_slots <= hole_slots:
+            continue
+        if edge_slots & hole_slots:
+            ambiguous_edges.append(f"{edge_name} has no lid and not every slot has a hole")
+        else:
+            ambiguous_edges.append(f"{edge_name} has neither lid nor hole")
 
-    ambiguous = bool(missing_outer)
+    ambiguous = bool(ambiguous_edges)
     reasons: List[str] = []
     if ambiguous:
-        reasons.append(
-            f"Grid position is ambiguous: {', '.join(missing_outer)} has neither lid nor hole"
-        )
+        reasons.append(f"Grid position is ambiguous: {', '.join(ambiguous_edges)}")
     if conflict_slots:
         reasons.append(f"{len(conflict_slots)} slot(s) detected as both lid and hole")
+    if borderline_lid_slots:
+        reasons.append(
+            f"{len(borderline_lid_slots)} lid(s) between {fill_distance:.2f} and {max_distance:.2f} of slot pitch"
+        )
     if not reasons:
         reasons.append(
             f"{len(filled)} filled, {len(empty)} empty, {len(hidden)} hidden, {len(extra_lids)} extra"

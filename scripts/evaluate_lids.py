@@ -129,6 +129,7 @@ def load_records_from_dataset(data_yaml: Path, split: str, box_quantity: int) ->
     id_to_name = names_map
 
     records: List[EvalRecord] = []
+    skipped_unlabeled = 0
     for img_path in sorted(images_dir.iterdir()):
         if not img_path.is_file() or img_path.suffix.lower() not in {
             ".jpg",
@@ -139,18 +140,20 @@ def load_records_from_dataset(data_yaml: Path, split: str, box_quantity: int) ->
         }:
             continue
         lbl_path = labels_dir / f"{img_path.stem}.txt"
+        if not lbl_path.is_file():
+            skipped_unlabeled += 1
+            continue
         lid_count = 0
         hole_count = 0
-        if lbl_path.is_file():
-            for line in lbl_path.read_text(encoding="utf-8").splitlines():
-                parts = line.strip().split()
-                if not parts:
-                    continue
-                name = id_to_name.get(int(parts[0]))
-                if name == "lid":
-                    lid_count += 1
-                elif name == "empty_slot":
-                    hole_count += 1
+        for line in lbl_path.read_text(encoding="utf-8").splitlines():
+            parts = line.strip().split()
+            if not parts:
+                continue
+            name = id_to_name.get(int(parts[0]))
+            if name == "lid":
+                lid_count += 1
+            elif name == "empty_slot":
+                hole_count += 1
         exp_status = infer_expected_status(
             expected_count=lid_count,
             box_quantity=box_quantity,
@@ -164,7 +167,14 @@ def load_records_from_dataset(data_yaml: Path, split: str, box_quantity: int) ->
                 notes=f"gt_holes={hole_count}",
             )
         )
+    if skipped_unlabeled > 0:
+        print(f"Left out {skipped_unlabeled} image(s) without label files.")
     if not records:
+        if skipped_unlabeled > 0:
+            raise ValueError(
+                f"No labeled images left to evaluate in dataset split '{split}': {images_dir} "
+                f"({skipped_unlabeled} image(s) left out without label files)"
+            )
         raise ValueError(f"No images found in dataset split '{split}': {images_dir}")
     return records
 

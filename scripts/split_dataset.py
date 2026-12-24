@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import random
 import re
 import shutil
@@ -291,29 +292,68 @@ def _copy_split(
     return counts, missing_labels
 
 
+def _same_existing(a: Path, b: Path) -> bool:
+    if not a.exists() or not b.exists():
+        return False
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _is_same_or_under(target: Path, base: Path) -> bool:
+    """Return True if target equals or lies inside base, handling case-insensitivity and symlinks."""
+    res_target = target.resolve()
+    res_base = base.resolve()
+    if res_target == res_base or res_target.is_relative_to(res_base):
+        return True
+    if not base.exists() and not res_base.exists():
+        return False
+    for candidate in (target, *target.parents, res_target, *res_target.parents):
+        if _same_existing(candidate, base) or _same_existing(candidate, res_base):
+            return True
+    return False
+
+
 def _validate_output_dir(input_dir: Path, output_dir: Path) -> None:
     """Refuse output directories that would collide with or delete input data."""
-    resolved_input = input_dir.resolve()
-    resolved_output = output_dir.resolve()
-    input_images = (resolved_input / "images").resolve()
-    input_labels = (resolved_input / "labels").resolve()
+    if _is_same_or_under(output_dir, input_dir):
+        raise ValueError(
+            f"Output directory ({output_dir.resolve()}) must not be the same as or inside input directory ({input_dir.resolve()})"
+        )
+    if _is_same_or_under(input_dir, output_dir):
+        raise ValueError(
+            f"Output directory ({output_dir.resolve()}) must not contain input directory ({input_dir.resolve()})"
+        )
+    for sub_name in ("images", "labels"):
+        sub_dir = input_dir / sub_name
+        if not sub_dir.exists():
+            continue
+        if _is_same_or_under(output_dir, sub_dir):
+            raise ValueError(
+                f"Output directory ({output_dir.resolve()}) must not lie inside input {sub_name} folder ({sub_dir.resolve()})"
+            )
+        if _is_same_or_under(sub_dir, output_dir):
+            raise ValueError(
+                f"Output directory ({output_dir.resolve()}) must not be the same as or contain input {sub_name} folder ({sub_dir.resolve()})"
+            )
 
-    if resolved_output == resolved_input:
-        raise ValueError(
-            f"Output directory must not be the same as input directory: {resolved_output}"
-        )
-    if resolved_input.is_relative_to(resolved_output):
-        raise ValueError(
-            f"Output directory ({resolved_output}) must not contain input directory ({resolved_input})"
-        )
-    if resolved_output.is_relative_to(input_images):
-        raise ValueError(
-            f"Output directory ({resolved_output}) must not lie inside input images folder ({input_images})"
-        )
-    if resolved_output.is_relative_to(input_labels):
-        raise ValueError(
-            f"Output directory ({resolved_output}) must not lie inside input labels folder ({input_labels})"
-        )
+
+def _validate_input_files_outside_output(
+    pairs: Sequence[Tuple[Path, Optional[Path]]],
+    output_dir: Path,
+) -> None:
+    """Refuse if any input image or label file (symlinks resolved) lies inside output_dir."""
+    resolved_output = output_dir.resolve()
+    for img_path, lbl_path in pairs:
+        for src_path in (img_path, lbl_path):
+            if src_path is None:
+                continue
+            resolved_src = src_path.resolve()
+            if _is_same_or_under(resolved_src, resolved_output):
+                raise ValueError(
+                    f"Input file ({resolved_src}) lies inside output directory ({resolved_output})"
+                )
 
 
 def run(args: argparse.Namespace) -> dict:
@@ -334,6 +374,7 @@ def run(args: argparse.Namespace) -> dict:
             f"No label files found for any of the {len(pairs)} image(s) in: {input_dir}. "
             "Expected matching .txt YOLO label files in labels/ or alongside the images."
         )
+    _validate_input_files_outside_output(pairs, output_dir)
     manifest_path = Path(args.manifest) if args.manifest else input_dir / "manifest.csv"
     manifest_map = _load_manifest(manifest_path)
     group_regex = re.compile(args.group_regex) if args.group_regex else None

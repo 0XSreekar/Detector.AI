@@ -30,6 +30,7 @@ class _GridFrameVote:
     slot_states: Dict[Slot, str]
     extra_count: int
     centers: Optional[np.ndarray]
+    unreliable: bool = False
 
 
 def _choose_device() -> str:
@@ -107,9 +108,11 @@ class YoloLidDetector:
 
 
 def _deduplicate_same_class(detections: Sequence[Detection]) -> List[Detection]:
-    """Keep the highest-confidence detection when two of the same class overlap within one radius.
+    """Keep the highest-confidence detection when two of the same class overlap.
 
-    Real touching neighbouring lids have centres about two radii apart and remain separate.
+    Two detections of the same class are merged when their centres are closer than
+    1.5 times the mean of the two radii. Real touching neighbouring lids have centres
+    about two radii apart and remain separate.
     Returns kept detections in the order the detector gave them.
     """
     ordered = sorted(enumerate(detections), key=lambda item: float(item[1][4]), reverse=True)
@@ -120,7 +123,7 @@ def _deduplicate_same_class(detections: Sequence[Detection]) -> List[Detection]:
         for _, (k_name, kx, ky, kr, _) in kept:
             if k_name != name:
                 continue
-            thresh = max(fr, kr)
+            thresh = 1.5 * 0.5 * (fr + kr)
             dist = math.hypot(fx - kx, fy - ky)
             if (thresh > 0.0 and dist < thresh) or (thresh == 0.0 and dist == 0.0):
                 is_dup = True
@@ -129,6 +132,66 @@ def _deduplicate_same_class(detections: Sequence[Detection]) -> List[Detection]:
             kept.append((idx, (name, fx, fy, fr, fconf)))
     kept.sort(key=lambda item: item[0])
     return [det for _, det in kept]
+
+
+def _partition_reliable_lids(
+    detections: Sequence[Detection],
+) -> Tuple[List[Detection], List[Detection], float]:
+    """Separate unreliable lids (radius >= 1.5x or <= 0.6x median) when >= 3 lids exist.
+
+    Returns (reliable_detections, unreliable_lids, median_radius).
+    Non-lid detections (e.g. empty_slot) are always kept in reliable_detections.
+    Note: >= 1.5x is used because a bounding box around two touching circular lids
+    has mean radius 0.25 * (4r + 2r) = 1.5 * r.
+    """
+    lid_radii = [max(0.0, float(r)) for name, _, _, r, _ in detections if name == "lid"]
+    if len(lid_radii) < 3:
+        return list(detections), [], (float(np.median(lid_radii)) if lid_radii else 0.0)
+
+    median_r = float(np.median(lid_radii))
+    if median_r <= 0.0:
+        return list(detections), [], median_r
+
+    high = 1.5 * median_r
+    low = 0.6 * median_r
+    reliable: List[Detection] = []
+    unreliable: List[Detection] = []
+    for det in detections:
+        name, x, y, r, conf = det
+        fr = max(0.0, float(r))
+        if name == "lid" and (fr >= high or fr <= low):
+            unreliable.append((name, float(x), float(y), fr, float(conf)))
+        else:
+            reliable.append((name, float(x), float(y), fr, float(conf)))
+    return reliable, unreliable, median_r
+
+
+def _slots_touched_by_unreliable(
+    centers: np.ndarray,
+    unreliable_lids: Sequence[Detection],
+    median_r: float,
+    rows: int,
+    cols: int,
+) -> Set[Slot]:
+    """Return every grid slot touched by an unreliable lid detection."""
+    if not unreliable_lids:
+        return set()
+    steps: List[float] = []
+    if rows > 1:
+        steps.extend(np.linalg.norm(centers[1:, :, :] - centers[:-1, :, :], axis=2).ravel().tolist())
+    if cols > 1:
+        steps.extend(np.linalg.norm(centers[:, 1:, :] - centers[:, :-1, :], axis=2).ravel().tolist())
+    half_pitch = 0.5 * float(np.min(steps)) if steps else 0.0
+
+    touched: Set[Slot] = set()
+    for _, ux, uy, ur, _ in unreliable_lids:
+        reach = max(float(ur) + 0.35 * max(0.0, median_r), half_pitch)
+        for r in range(rows):
+            for c in range(cols):
+                cx, cy = float(centers[r, c, 0]), float(centers[r, c, 1])
+                if math.hypot(ux - cx, uy - cy) <= reach:
+                    touched.add((r, c))
+    return touched
 
 
 def _collapse_close_points(detections: Sequence[Detection]) -> List[Tuple[float, float]]:
@@ -239,8 +302,9 @@ class LidCounter:
             )
 
         # Sample-mode state.
-        self._window: Deque[int] = deque(maxlen=self._frames)
+        self._window: Deque[Optional[int]] = deque(maxlen=self._frames)
         self._last_lids: Tuple[Lid, ...] = ()
+        self._last_unreliable_lids: List[Detection] = []
         self._last_result: Optional[CountResult] = None
 
         # Full-box slot-grid state.
@@ -249,6 +313,7 @@ class LidCounter:
         self._last_kept: List[Detection] = []
         self._last_centers: Optional[np.ndarray] = None
         self._last_assignment: Optional[GridAssignment] = None
+        self._last_touched_hidden: Set[Slot] = set()
 
     def update(self, frame: Union[Frame, np.ndarray]) -> Optional[CountResult]:
         image = frame.image if hasattr(frame, "image") else frame
@@ -258,34 +323,55 @@ class LidCounter:
             for name, x, y, r, conf in raw_detections
             if name in ("lid", "empty_slot") and float(conf) >= self._min_confidence
         ]
-        deduped = _deduplicate_same_class(filtered)
+        reliable, unreliable_lids, median_r = _partition_reliable_lids(filtered)
+        deduped = _deduplicate_same_class(reliable)
 
         if self._sample is not None:
-            return self._update_sample(deduped)
-        return self._update_grid(deduped)
+            return self._update_sample(deduped, unreliable_lids)
+        return self._update_grid(deduped, unreliable_lids, median_r)
 
-    def _update_sample(self, detections: Sequence[Detection]) -> Optional[CountResult]:
+    def _update_sample(
+        self,
+        detections: Sequence[Detection],
+        unreliable_lids: Sequence[Detection] = (),
+    ) -> Optional[CountResult]:
         lids = tuple(
             Lid(x=float(x), y=float(y), r=float(r), confidence=float(conf))
             for name, x, y, r, conf in detections
             if name == "lid"
         )
         self._last_lids = lids
-        self._window.append(len(lids))
+        self._last_unreliable_lids = list(unreliable_lids)
+        if unreliable_lids:
+            self._window.append(None)
+        else:
+            self._window.append(len(lids))
 
         if len(self._window) < self._frames:
             self._last_result = None
             return None
 
-        counts = Counter(self._window)
-        top_count, votes = counts.most_common(1)[0]
         n_frames = len(self._window)
+        unclear_votes = sum(1 for v in self._window if v is None)
+        clear_counts = Counter(v for v in self._window if v is not None)
+        if clear_counts:
+            top_count, votes = clear_counts.most_common(1)[0]
+        else:
+            top_count, votes = len(lids), 0
 
         if votes >= self._agree:
             if top_count == self._sample:
-                status = Status.GREEN
-                extra = 0
-                reason = f"Found {top_count} / {self._sample} lids ({votes}/{n_frames} frames agree)"
+                if unclear_votes > 0:
+                    status = Status.AMBER
+                    extra = 0
+                    votes = unclear_votes
+                    reason = (
+                        f"Unreliable lid detection in {unclear_votes}/{n_frames} frame(s)"
+                    )
+                else:
+                    status = Status.GREEN
+                    extra = 0
+                    reason = f"Found {top_count} / {self._sample} lids ({votes}/{n_frames} frames agree)"
             else:
                 status = Status.RED
                 extra = max(0, top_count - self._sample)
@@ -293,7 +379,13 @@ class LidCounter:
         else:
             status = Status.AMBER
             extra = 0
-            reason = f"Frames disagree (best: {top_count} in {votes}/{n_frames} frames)"
+            if unclear_votes > 0 and unclear_votes >= votes:
+                votes = unclear_votes
+                reason = (
+                    f"Unreliable lid detection in {unclear_votes}/{n_frames} frame(s)"
+                )
+            else:
+                reason = f"Frames disagree (best: {top_count} in {votes}/{n_frames} frames)"
 
         result = CountResult(
             status=status,
@@ -310,7 +402,12 @@ class LidCounter:
         self._last_result = result
         return result
 
-    def _update_grid(self, detections: Sequence[Detection]) -> Optional[CountResult]:
+    def _update_grid(
+        self,
+        detections: Sequence[Detection],
+        unreliable_lids: Sequence[Detection] = (),
+        median_r: float = 0.0,
+    ) -> Optional[CountResult]:
         kept: List[Detection] = list(detections)
         lids = tuple(
             Lid(x=x, y=y, r=r, confidence=conf)
@@ -319,6 +416,8 @@ class LidCounter:
         )
         self._last_kept = kept
         self._last_lids = lids
+        self._last_unreliable_lids = list(unreliable_lids)
+        has_unreliable = bool(unreliable_lids)
 
         points = _collapse_close_points(kept)
         fit = fit_grid(points, rows=self._rows, cols=self._cols)
@@ -328,15 +427,25 @@ class LidCounter:
         if fit.ok:
             assignment = assign(fit, kept)
             if assignment.ok:
+                touched_hidden = (
+                    _slots_touched_by_unreliable(
+                        fit.centers, unreliable_lids, median_r, self._rows, self._cols
+                    )
+                    if (has_unreliable and fit.centers is not None)
+                    else set()
+                )
                 self._prev_centers = fit.centers
                 self._last_centers = fit.centers
                 self._last_assignment = assignment
+                self._last_touched_hidden = touched_hidden
                 slot_states: Dict[Slot, str] = {}
                 for slot in assignment.filled:
                     slot_states[slot] = "filled"
                 for slot in assignment.empty:
                     slot_states[slot] = "empty"
                 for slot in assignment.hidden:
+                    slot_states[slot] = "hidden"
+                for slot in touched_hidden:
                     slot_states[slot] = "hidden"
                 self._grid_window.append(
                     _GridFrameVote(
@@ -346,11 +455,13 @@ class LidCounter:
                         slot_states=slot_states,
                         extra_count=len(assignment.extra_lids),
                         centers=fit.centers,
+                        unreliable=has_unreliable,
                     )
                 )
             else:
                 self._last_centers = None
                 self._last_assignment = assignment
+                self._last_touched_hidden = set()
                 self._grid_window.append(
                     _GridFrameVote(
                         fit_ok=False,
@@ -359,11 +470,13 @@ class LidCounter:
                         slot_states={},
                         extra_count=0,
                         centers=None,
+                        unreliable=has_unreliable,
                     )
                 )
         else:
             self._last_centers = None
             self._last_assignment = None
+            self._last_touched_hidden = set()
             self._grid_window.append(
                 _GridFrameVote(
                     fit_ok=False,
@@ -372,6 +485,7 @@ class LidCounter:
                     slot_states={},
                     extra_count=0,
                     centers=None,
+                    unreliable=has_unreliable,
                 )
             )
 
@@ -463,6 +577,7 @@ class LidCounter:
         count = len(filled) + extra
         missing_t = tuple(missing)
         hidden_t = tuple(hidden)
+        unreliable_votes = sum(1 for fv in self._grid_window if fv.unreliable)
 
         if missing_t or extra > 0:
             status = Status.RED
@@ -491,6 +606,10 @@ class LidCounter:
             else:
                 votes = extra_votes
                 reason = "Frames disagree on extra lid count"
+        elif unreliable_votes > 0:
+            status = Status.AMBER
+            votes = unreliable_votes
+            reason = f"Unreliable lid detection in {unreliable_votes}/{n_frames} frame(s)"
         elif len(filled) == self._expected and extra == 0:
             status = Status.GREEN
             votes = min(
@@ -519,7 +638,7 @@ class LidCounter:
     def overlays(self) -> List[Overlay]:
         if self._sample is not None:
             status = self._last_result.status if self._last_result is not None else Status.NONE
-            return [
+            overlays = [
                 Overlay(
                     kind="circle",
                     points=((int(round(lid.x)), int(round(lid.y))),),
@@ -529,13 +648,24 @@ class LidCounter:
                 )
                 for lid in self._last_lids
             ]
+            for _, x, y, r, _ in self._last_unreliable_lids:
+                overlays.append(
+                    Overlay(
+                        kind="circle",
+                        points=((int(round(x)), int(round(y))),),
+                        status=Status.AMBER,
+                        text="?",
+                        radius=max(1, int(round(r))),
+                    )
+                )
+            return overlays
 
         overlays: List[Overlay] = []
         assignment = self._last_assignment
         centers = self._last_centers
         if assignment is not None and assignment.ok and centers is not None:
             extra_set = set(assignment.extra_lids)
-            hidden_set = set(assignment.hidden)
+            hidden_set = set(assignment.hidden) | self._last_touched_hidden
             for idx, (name, x, y, r, conf) in enumerate(self._last_kept):
                 pt = (int(round(x)), int(round(y)))
                 rad = max(1, int(round(r)))
@@ -552,8 +682,18 @@ class LidCounter:
                         and assignment.hole_to_slot[idx] not in hidden_set
                     ):
                         overlays.append(Overlay("circle", (pt,), Status.RED, "empty", rad))
+            for _, x, y, r, _ in self._last_unreliable_lids:
+                overlays.append(
+                    Overlay(
+                        "circle",
+                        ((int(round(x)), int(round(y))),),
+                        Status.AMBER,
+                        "?",
+                        max(1, int(round(r))),
+                    )
+                )
             slot_rad = _slot_overlay_radius(centers, self._rows, self._cols)
-            for r_idx, c_idx in assignment.hidden:
+            for r_idx, c_idx in sorted(hidden_set):
                 cx, cy = centers[r_idx, c_idx]
                 overlays.append(
                     Overlay("circle", ((int(round(cx)), int(round(cy))),), Status.AMBER, "?", slot_rad)
@@ -566,6 +706,16 @@ class LidCounter:
             st = Status.AMBER if name == "lid" else Status.RED
             label = f"{conf:.2f}" if name == "lid" else "empty"
             overlays.append(Overlay("circle", (pt,), st, label, rad))
+        for _, x, y, r, _ in self._last_unreliable_lids:
+            overlays.append(
+                Overlay(
+                    "circle",
+                    ((int(round(x)), int(round(y))),),
+                    Status.AMBER,
+                    "?",
+                    max(1, int(round(r))),
+                )
+            )
         return overlays
 
     def reset(self) -> None:
@@ -573,7 +723,9 @@ class LidCounter:
         self._grid_window.clear()
         self._prev_centers = None
         self._last_lids = ()
+        self._last_unreliable_lids = []
         self._last_kept = []
         self._last_centers = None
         self._last_assignment = None
+        self._last_touched_hidden = set()
         self._last_result = None

@@ -272,3 +272,54 @@ def test_assign_on_failed_fit_does_not_guess() -> None:
     assert res.filled == ()
     assert res.empty == ()
     assert len(res.hidden) == 50
+
+
+def test_assign_lid_distance_bands() -> None:
+    slot_map = _make_grid_points(rows=10, cols=5, pitch_row=100.0, pitch_col=100.0, angle_deg=0.0)
+    fit = fit_grid(list(slot_map.values()), rows=10, cols=5)
+    assert fit.ok is True
+
+    # (2, 2): 0.30 pitch -> filled; (5, 2): 0.40 pitch -> hidden, not extra; extra at 0.55 outside.
+    cx_fill, cy_fill = slot_map[(2, 2)]
+    cx_mid, cy_mid = slot_map[(5, 2)]
+    cx_out, cy_out = slot_map[(9, 2)]
+    dets = _to_dets(slot_map, omit_slots={(2, 2), (5, 2)})
+    dets.append(("lid", cx_fill + 30.0, cy_fill, 40.0, 0.90))
+    dets.append(("lid", cx_mid + 40.0, cy_mid, 40.0, 0.90))
+    dets.append(("lid", cx_out, cy_out + 55.0, 40.0, 0.90))
+    extra_idx = len(dets) - 1
+
+    res = assign(fit, dets)
+    assert res.ok is True
+    assert len(res.filled) == 49
+    assert _same_up_to_180(set(res.hidden), {(5, 2)})
+    assert res.empty == ()
+    assert res.extra_lids == (extra_idx,)
+
+
+def test_assign_outer_edge_with_partial_holes_is_ambiguous() -> None:
+    slot_map = _make_grid_points(rows=10, cols=5, pitch_row=100.0, pitch_col=100.0, angle_deg=0.0)
+    fit = fit_grid(list(slot_map.values()), rows=10, cols=5)
+    assert fit.ok is True
+
+    # Last row has 1 hole and 4 unseen slots (no lids) -> ambiguous.
+    dets = _to_dets(
+        slot_map,
+        omit_slots={(9, 0), (9, 1), (9, 3), (9, 4)},
+        empty_slots={(9, 2)},
+    )
+    res_row = assign(fit, dets)
+    assert res_row.ok is False
+    assert res_row.ambiguous is True
+    assert "ambiguous" in res_row.reason.lower()
+
+    # Last column has 2 holes and 8 unseen slots (no lids) -> ambiguous.
+    dets_col = _to_dets(
+        slot_map,
+        omit_slots={(r, 4) for r in range(2, 10)},
+        empty_slots={(0, 4), (1, 4)},
+    )
+    res_col = assign(fit, dets_col)
+    assert res_col.ok is False
+    assert res_col.ambiguous is True
+    assert "ambiguous" in res_col.reason.lower()

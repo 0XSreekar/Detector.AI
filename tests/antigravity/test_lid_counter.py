@@ -565,6 +565,152 @@ def test_full_grid_duplicate_lid_on_full_box_not_extra(tmp_path: Path) -> None:
     assert res.extra == 0
 
 
+@pytest.mark.parametrize("factor", [1.2, 1.4])
+def test_full_grid_duplicate_at_1_2_and_1_4_radius_does_not_fill_hidden(
+    tmp_path: Path,
+    factor: float,
+) -> None:
+    cfg = _cfg(tmp_path)
+    hidden = (4, 2)
+    dets = _box_detections(hidden_slots={hidden})
+    # Neighbour (5, 2) sits 100 px below (4, 2); offset dup upward toward (4, 2).
+    # Use radius=42 so factor*42 is 50.4 (1.2r) or 58.8 (1.4r), strictly closer than 1.5*42=63.
+    nbr = next((x, y, r) for name, x, y, r, _ in dets if name == "lid" and abs(y - 1050.0) < 1.0 and abs(x - 1000.0) < 1.0)
+    dets.append(("lid", nbr[0], nbr[1] - factor * nbr[2], nbr[2], 0.60))
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.count == 49
+    assert len(res.hidden) == 1
+    assert res.missing == ()
+    assert res.extra == 0
+
+
+def test_sample_mode_big_box_over_two_touching_lids_is_amber(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    lid = lambda x, r=40.0, c=0.80: ("lid", x, 300.0, r, c)
+    six = [lid(100.0), lid(180.0)] + [lid(400.0 + 150.0 * i) for i in range(4)]
+    big_box = lid(140.0, r=60.0, c=0.95)  # exactly 1.5x median radius (40.0)
+    detector = FakeDetector({"lid"}, script=[six + [big_box]] * 5)
+    counter = LidCounter(cfg, detector=detector, sample=5)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert len(res.lids) == 6  # unreliable box did not merge the touching pair
+    assert any(ov.status == Status.AMBER and ov.text == "?" for ov in counter.overlays())
+
+
+def test_sample_mode_single_unreliable_frame_prevents_green(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    clean = [("lid", 100.0 + i * 100.0, 200.0, 40.0, 0.90) for i in range(5)]
+    with_tiny = clean + [("lid", 700.0, 200.0, 20.0, 0.95)]  # 0.5x median <= 0.6x
+    script = [clean, clean, clean, clean, with_tiny]
+    detector = FakeDetector({"lid"}, script=script)
+    counter = LidCounter(cfg, detector=detector, sample=5)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert "unreliable" in res.reason.lower()
+
+
+def test_full_grid_big_box_hides_touched_slots(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections(pitch=200.0)
+    dets = [(n, x, y, 90.0, c) for n, x, y, _, c in dets]
+    # Place a big box (r=135 = 1.5 * 90) centered between (4, 2) and (5, 2).
+    cx = 1000.0
+    cy_4 = 1000.0 - 0.5 * 200.0
+    cy_5 = 1000.0 + 0.5 * 200.0
+    big_box = ("lid", cx, 0.5 * (cy_4 + cy_5), 135.0, 0.99)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets + [big_box]] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.missing == ()
+    assert res.extra == 0
+    assert _same_up_to_180(set(res.hidden), {(4, 2), (5, 2)})
+    assert res.count == 48
+
+
+def test_full_grid_tiny_lid_hides_touched_slot(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    dets = _box_detections(pitch=200.0)
+    dets = [(n, x, y, 90.0, c) for n, x, y, _, c in dets]
+    # Tiny detection (r=40 < 0.6 * 90 = 54) right on slot (3, 1).
+    tx = 1000.0 + (1 - 2) * 200.0
+    ty = 1000.0 + (3 - 4.5) * 200.0
+    tiny = ("lid", tx, ty, 40.0, 0.99)
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets + [tiny]] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert res.missing == ()
+    assert res.extra == 0
+    assert _same_up_to_180(set(res.hidden), {(3, 1)})
+    assert res.count == 49
+
+
+def test_full_grid_hidden_outer_row_and_false_hole_outside_is_amber(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    hidden_row = {(0, c) for c in range(5)}
+    dets = _box_detections(pitch=200.0, hidden_slots=hidden_row)
+    # Place a single false empty_slot one pitch past row 9 at col 2.
+    hole_y = 1000.0 + (10 - 4.5) * 200.0
+    dets.append(("empty_slot", 1000.0, hole_y, 90.0, 0.90))
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert "ambiguous" in res.reason.lower()
+
+
+def test_full_grid_hidden_outer_col_and_false_hole_outside_is_amber(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    hidden_col = {(r, 0) for r in range(10)}
+    dets = _box_detections(pitch=200.0, hidden_slots=hidden_col)
+    hole_x = 1000.0 + (5 - 2) * 200.0
+    dets.append(("empty_slot", hole_x, 1000.0 - 0.5 * 200.0, 90.0, 0.90))
+    detector = FakeDetector({"lid", "empty_slot"}, script=[dets] * 5)
+    counter = LidCounter(cfg, detector=detector)
+
+    res = None
+    for i in range(5):
+        res = counter.update(_frame(i))
+
+    assert res is not None
+    assert res.status == Status.AMBER
+    assert "ambiguous" in res.reason.lower()
+
+
 def test_full_grid_lid_and_empty_slot_same_place_is_hidden(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     dets = _box_detections()
