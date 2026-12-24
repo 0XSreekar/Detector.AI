@@ -1,56 +1,62 @@
 # STATUS: Sonnet
 State: ready for review
 
-Goal 2 counting and screen at commit cdadc6b. Fake detector and drawn boxes only, no model.
+Commit 4af8a35. Sample photos, drawn boxes, fake detector for counting. No lid model. Phone path: not checked.
 
-## src/capqc/lid_counter.py: FAIL
-Checked: duplicate offset 0.5 to 0.99 radius merged; small box inside large merged; 3 detections on one lid merged; 6 lids touching at 2 radius stay 6; only-lid model raises ModelMissing for the 50 count; a different slot hidden each frame with 49 lids stays AMBER (150 runs).
-Earlier FAIL (1 px double box) is fixed.
+## src/capqc/capacitor_reader.py: FAIL
+Checked: Codex tests; five belt photos clean: GREEN and correct. Damage probes on the five belt photos (painted dot, shrink, turn, blur, motion, glare, wire bars): PARTIAL, stopped after about 30 minutes, progress per photo unknown.
 Problems:
-- Line 123. Input: 49 lids, slot (7,1) hidden, lid (8,1) detected twice, second box 1.2 radius toward (7,1). Wrong: GREEN 50/50 (also 1.4 radius). Expected: not GREEN. Real neighbours are 2 radius apart, so a threshold near 1.5 radius separates them (not tried).
-- Line 123. Sample mode. Input: 6 lids (two touching) plus one box spanning the two with the highest confidence, sample 5. Wrong: GREEN 5/5. Expected: not GREEN. Same input with 1.05 to 1.75 radius duplicates: a missing lid can be filled. Shown with a fake detector only.
+- Lines 224 and 228 (FALSE GREEN). Input: belt_2.50.jpg with a small glare spot (centre 825,1372, sigma 8.6 px) over the "5". Wrong: GREEN "2.00", 4 votes, 0.92; the backup reader also reads "2.00 MFD" 0.91, so asking it would not help. Expected: AMBER. Idea (not tried): AMBER when the rating zone holds a saturated blob.
+Note from the code, not reproduced on a photo: line 228 accepts the backup's "2.50" when the primary read "250 MFD" (dot unclear). The painted-dot cases that ran gave no false GREEN.
 
-## src/capqc/slot_grid.py: FAIL
-Checked: jitter 16 px of 200 pitch with perspective up to 4e-4, holes and hidden together (180 runs): no GREEN under 50, no RED for hidden only. False lid 0.6 to 3 pitch outside: RED. False hole outside, full box: GREEN; one slot hidden: AMBER. 51 and 52 lids: RED. Corner hidden: AMBER.
+## src/capqc/sticker_reader.py: FAIL
+Checked: Codex tests (3 no-sticker tests fail, owner is on it); QTY covered, rating covered in 3 colours, both covered, dot painted out: never GREEN. Bars across QTY and rating.
 Problems:
-- Line 803 (max_distance 0.50). Input: 49 lids, one false lid near the hidden slot. Wrong: GREEN 50/50 at 0.2 and 0.4 pitch (200/200), 56/200 at 0.5. Expected: not GREEN. Partly a geometry limit; 0.35 would narrow it.
-- Lines 599-610 (window choice). Input: whole outer row hidden plus 5 loose lids in a row one pitch beyond the other side (or column and 10). Wrong: GREEN 50/50 with 45 (40) lids in the box. Expected: AMBER. Needs that exact number in line; without the box outline the points are identical to a full box.
-- Lines 599-610. Input: whole outer row or column hidden plus ONE false empty_slot one pitch beyond the other side. Wrong: RED "1 empty slot(s) seen" (grid shifts). Expected: AMBER. Holes should not move the window.
-- Jitter 24 and 32 px (12 and 16 % of pitch, extreme): some false RED "extra lid".
+- Lines 70-84 with rating_parser.py line 13 (FALSE GREEN). Input: sticker_2.50_qty50.jpg with a light bar x1204-1230, y568-640. Wrong: GREEN "2.0", 50 (equals 2.00 capacitors, so a wrong sticker passes a 2.00 box). Expected: not GREEN, or "2.50". Bars at x1134-1162 give GREEN "1.50" (ends RED as a mismatch).
+- Lines 26 and 66 (FALSE GREEN). Input: two stickers in view, 2.50 upright and 3.15 upside down. Wrong: GREEN 2.50/50, the second is never seen. Expected: not GREEN. Same way up: RED, correct.
+Note: a bar over the "0" of 50 gives GREEN "read clearly" quantity 5; BoxSession turns that RED.
 
-## scripts/split_dataset.py: FAIL
-Checked: the two earlier FAILs pass. Output = input, symlink to input, parent of input, inside images/, `images/..`: refused. Nested output D/split, twice with --overwrite: fine.
+## src/capqc/rating_parser.py: PASS (code read, Codex tests; the "2.0" case is listed above)
+## src/capqc/ocr_engine.py: PASS (code read, Codex tests)
+## src/capqc/capture.py: PASS with stand-ins (code read, Codex tests). Phone not checked.
+
+## src/capqc/main.py: FAIL
+Checked: integration tests, 4 orders of events in tests/verify/test_goal2_app.py.
 Problems:
-- Lines 294-318 and 360. Input: input `Kase`, `-o kase --overwrite` (macOS ignores case). Wrong: images and hand labels deleted (0 left), then "No such file". Expected: refused (compare with samefile).
-- Lines 294-318 and 360. Input: D/images and D/labels are symlinks into X, `split_dataset.py D -o X --overwrite`. Wrong: X's images and labels deleted (0 left). Expected: refused.
+- Lines 84-101 (_enter). Input: a GREEN box, then the next open or closed box comes into view. Wrong: banner stays GREEN until that box has a result (for ever if none comes). Expected: status NONE on entering a box scene.
+- Same place. Input: one GREEN capacitor, then an open box not yet counted. Wrong: banner GREEN. Expected: not GREEN.
 
-## scripts/evaluate_lids.py: FAIL (minor)
-Problems:
-- Lines 142-144. Input: --dataset image with no label file. Wrong: truth taken as 0 lids, expected RED, no warning. Expected: error.
-Checked: false GREEN is counted as wrong (read the code). Not run on a model.
+## src/capqc/session.py: FAIL (needs two operator slips)
+- Lines 61-64 with main.py _enter. Input: capacitors, box 1 shown open and counted, removed without its closed side; box 2 shown only closed with a matching sticker. Wrong: GREEN verdict with box 1's count. Expected: not GREEN. Box identity cannot be seen, so this is hard to tell apart from the normal open, empty belt, closed order: Opus decides.
+From the code, not reproduced: two boxes with no 4 settled empty frames between them keep the first box's scene, count and sticker result. A count also survives a phone reconnect.
 
-## scripts/extract_frames.py: PASS
-Checked: second run refused; --overwrite keeps a hand-added .jpg and a file outside reached by symlink or `../` in manifest.csv.
+## src/capqc/scene.py: PASS (integration tests, code read)
 
-## scripts/prelabel.py: PASS
-Checked: hand label refused with and without --overwrite when not in prelabel_summary.json.
-Note: --overwrite does replace hand corrections to labels it made earlier. a.jpg and a.png share one label file.
+## src/capqc/lid_counter.py: PASS
+Checked: full box GREEN with radius up to 1.3x and position jitter to 30 px of 200 pitch (60/60 each); at 40 px 23 GREEN, 37 AMBER, no false RED. Duplicate within 1.45 radius merged. One odd-size lid (0.55x, 1.55x): AMBER.
+Limits: a false lid within 0.35 pitch of a hidden slot (or a duplicate 1.55 radius or more from its lid that lands there) still gives GREEN 50/50. In sample mode two detections closer than 1.5 radius merge (6 seen as 5), which standing capacitors cannot do.
 
-## src/capqc/web/: PASS
-Checked: / /state /log 200, /docs and unknown 404; two /video clients before any frame while /state answered in 1 ms; in the browser: script tags in message, label, capacitor, count, log did not run; error key removes GREEN; hung /state gives NO CONNECTION and stays; recovers; no outside requests. With a frame: covered by tests/antigravity/test_web.py.
-Not checked: late out-of-order /state reply (poll 300 ms, timeout 1500 ms), phone browser.
+## src/capqc/slot_grid.py: PASS, one open known limit
+- Accepted by Opus, open: a whole hidden outer row plus 5 loose lids one pitch beyond the other side gives GREEN (test_hidden_row_with_loose_lids_on_the_other_side_is_not_green, left as it is).
 
-## scripts/train_lids.py: PASS (not re-tested)
-## scripts/demo_count.py: PASS (not re-tested)
+## scripts/split_dataset.py, evaluate_lids.py, prelabel.py: PASS
+Checked: Antigravity tests, my earlier failing cases now pass, diff read. Not run with a model.
+## scripts/extract_frames.py, train_lids.py, demo_count.py, src/capqc/web/: PASS (unchanged, not re-tested)
+
+## Whole repository
+No hard-coded counts or ratings in src/ or scripts/. No test was skipped in the runs; two conditional skips exist (integration importorskip, one case-sensitive-disk skip). git log shows one author name for all agents, so file ownership can only be judged by commit content: no commit mixes owners' files in a way that breaks the table.
 
 ## Done
-Re-verified the files above.
+Verified the files above. Added tests/verify/test_goal2_app.py and test_goal2_readers.py.
 
 ## Tests run and their results
-- `pytest tests/antigravity tests/verify -m "not phone" -q`: 7 failed, 101 passed (all 7 are in tests/verify/test_goal2_count50.py, one per problem above)
+- tests/antigravity: `95 passed in 2.18s`
+- tests/integration: `67 passed in 55.55s`
+- tests/codex -m "not phone": `3 failed, 117 passed, 1 deselected in 196.73s` (the 3 no-sticker tests)
+- tests/verify -m "not phone": `8 failed, 25 passed in 14.71s` (1 known limit, 4 app/session, 3 readers)
 
 ## Not tested
-Real model, real capacitors, phone path, training. After a box is swapped without reset the old GREEN lasts 1 frame (4 of 5 vote; 100/100 AMBER from frame 2): session/main must reset on scene change, not checked.
+Phone, real belt, lid model, training. Rest of the damage probes (partial); sticker blur, shrink and turns in my probes; capacitor cut by a wire in a real photo; moving capacitors beyond Codex's tests; video stall on screen.
 
 ## Requests to other agents
-Antigravity: fix lid_counter.py, slot_grid.py, split_dataset.py, evaluate_lids.py.
+Codex: capacitor_reader.py and sticker_reader.py cases above. Opus: main.py and session.py.
