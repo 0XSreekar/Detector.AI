@@ -144,3 +144,24 @@ def test_box_is_not_green_after_the_video_stopped():
     snapshot = line.box([cap()], count(), label())
     assert snapshot["verdict"]["status"] == "AMBER"
     assert line.box([cap()], count(), label())["verdict"]["status"] == "GREEN"  # only that one box
+
+
+def test_run_stays_red_after_a_later_good_capacitor():
+    line = Line()
+    line.caps.queue = [[cap("2.50")], [cap("4.00")], [cap("2.50")]]
+    line.show(belt())
+    shown = line.state.snapshot()
+    assert shown["status"] == "RED" and "Wrong type" in shown["message"]
+    assert shown["last_capacitor"]["status"] == "GREEN"
+
+
+def test_unread_sticker_does_not_stay_on_reading():
+    line = Line()
+    line.caps.queue = [[cap()]]
+    line.show(belt())
+    line.lids.queue = [count()]
+    line.show(box(BROWN))
+    line.show(box(WHITE))
+    line.show(belt())
+    assert line.state.snapshot()["status"] == "AMBER"
+    assert "not read" in line.state.snapshot()["message"]

@@ -26,7 +26,7 @@ capacitor:
   agree: 4
   min_confidence: 0.80     # below this the backup reader is asked
   min_length_px: 250       # shorter than this is not read, result is AMBER
-  white_min_value: 150     # brightness of the white body on the dark belt
+  white_min_value: 140     # brightness of the white body on the dark belt
   white_max_saturation: 70
   read_length_px: 960      # the body is scaled to this length before reading
   finder: "tiny"           # PP-OCRv6 model that finds the 5% mark

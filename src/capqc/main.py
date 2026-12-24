@@ -104,7 +104,10 @@ class Pipeline:
             self._belt_seen = False
         self._scene = scene
         self._state.update(scene=scene)
-        if scene is not Scene.EMPTY:  # the last result belongs to the last item, never to this one
+        if scene is Scene.EMPTY:
+            if self._state.snapshot()["message"].endswith(_WAITING[Scene.CLOSED_BOX]):
+                self._state.update(status=Status.AMBER, message="The sticker was not read. Show the closed box again")
+        else:  # the last result belongs to the last item, never to this one
             self._state.update(verdict=None, label=None)
             self._show_waiting(_WAITING[scene])
 
@@ -126,9 +129,12 @@ class Pipeline:
             if self.session.capacitors_read == 0:  # first of a new run: clear the finished box
                 self._state.update(verdict=None, label=None)
             status, reason = self.session.add_capacitor(read)
+            reds = self.session.capacitor_reds
             judged = dataclasses.replace(read, status=status, reason=reason)  # against the run, not alone
             self._state.update(
-                last_capacitor=judged, status=status, message=reason, count=None,
+                last_capacitor=judged, count=None,
+                status=Status.RED if reds else status,  # one wrong capacitor makes the whole run Red
+                message=". ".join(reds) if reds else reason,
                 run_rating=self.session.run_rating, capacitors_read=self.session.capacitors_read)
         return self._capacitors.overlays()
 
