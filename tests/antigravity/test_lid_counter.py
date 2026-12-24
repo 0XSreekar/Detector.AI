@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import sys
+import types
 from pathlib import Path
 from typing import List, Sequence, Set, Tuple
 
@@ -10,7 +12,7 @@ import pytest
 
 from capqc.config import load_config
 from capqc.contracts import Frame, ModelMissing, Status
-from capqc.lid_counter import LidCounter
+from capqc.lid_counter import LidCounter, YoloLidDetector
 
 Detection = Tuple[str, float, float, float, float]
 
@@ -221,3 +223,77 @@ def test_overlays_and_reset(tmp_path: Path) -> None:
     counter.reset()
     assert counter.overlays() == []
     assert counter.update(_frame(5)) is None
+
+
+@pytest.mark.parametrize(
+    ("mps_avail", "cuda_avail", "expected_device"),
+    [
+        (True, True, "mps"),
+        (True, False, "mps"),
+        (False, True, "0"),
+        (False, False, "cpu"),
+    ],
+)
+def test_yolo_detector_selects_device_once_and_passes_to_predict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mps_avail: bool,
+    cuda_avail: bool,
+    expected_device: str,
+) -> None:
+    model_file = tmp_path / "lids.pt"
+    model_file.write_bytes(b"fake")
+
+    mps_calls = 0
+    cuda_calls = 0
+    predict_calls: List[dict] = []
+
+    def fake_mps_available() -> bool:
+        nonlocal mps_calls
+        mps_calls += 1
+        return mps_avail
+
+    def fake_cuda_available() -> bool:
+        nonlocal cuda_calls
+        cuda_calls += 1
+        return cuda_avail
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.backends = types.SimpleNamespace(
+        mps=types.SimpleNamespace(is_available=fake_mps_available)
+    )
+    fake_torch.cuda = types.SimpleNamespace(is_available=fake_cuda_available)
+
+    class FakeYOLO:
+        def __init__(self, path: str) -> None:
+            self.path = path
+            self.names = {0: "lid"}
+
+        def predict(self, **kwargs: object) -> list:
+            predict_calls.append(dict(kwargs))
+            return []
+
+    fake_ultralytics = types.ModuleType("ultralytics")
+    fake_ultralytics.YOLO = FakeYOLO
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_ultralytics)
+
+    detector = YoloLidDetector(model_file, image_size=1280, min_confidence=0.40)
+    assert detector._device == expected_device
+    mps_calls_after_init = mps_calls
+    cuda_calls_after_init = cuda_calls
+    assert mps_calls_after_init == 1
+    assert cuda_calls_after_init == (0 if mps_avail else 1)
+
+    image = np.zeros((100, 100, 3), dtype=np.uint8)
+    assert detector.detect(image) == []
+    assert detector.detect(image) == []
+
+    assert len(predict_calls) == 2
+    assert predict_calls[0]["device"] == expected_device
+    assert predict_calls[1]["device"] == expected_device
+    assert predict_calls[0]["imgsz"] == 1280
+    assert predict_calls[0]["conf"] == 0.40
+    assert mps_calls == mps_calls_after_init
+    assert cuda_calls == cuda_calls_after_init

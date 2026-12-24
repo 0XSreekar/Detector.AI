@@ -19,6 +19,23 @@ class LidDetector(Protocol):
         """Return (name, x, y, r, confidence) detections in pixels of the frame."""
 
 
+def _choose_device() -> str:
+    """Choose inference device once: MPS, then CUDA device 0, then CPU."""
+    try:
+        import torch
+
+        backends = getattr(torch, "backends", None)
+        mps = getattr(backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps"
+        cuda = getattr(torch, "cuda", None)
+        if cuda is not None and cuda.is_available():
+            return "0"
+    except Exception:
+        pass
+    return "cpu"
+
+
 class YoloLidDetector:
     """Ultralytics YOLO detector conforming to the LidDetector protocol."""
 
@@ -36,6 +53,7 @@ class YoloLidDetector:
         except ImportError as error:
             raise ModelMissing(f"ultralytics is not installed: {error}") from error
 
+        self._device: str = _choose_device()
         self._model = YOLO(str(path))
         self._image_size = int(image_size)
         self._min_confidence = float(min_confidence)
@@ -51,6 +69,7 @@ class YoloLidDetector:
             source=image,
             imgsz=self._image_size,
             conf=self._min_confidence,
+            device=self._device,
             verbose=False,
         )
         if not results:

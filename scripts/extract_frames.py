@@ -80,31 +80,100 @@ def _analyze_frame(frame: np.ndarray) -> Tuple[float, np.ndarray]:
     return sharpness, thumb
 
 
+def _threshold_steps(diff_threshold: float) -> List[float]:
+    """Return strictly decreasing fallback thresholds ending at 0.0."""
+    steps: List[float] = []
+    current = float(diff_threshold)
+    while current > 0.25:
+        nxt = current * 0.75
+        if nxt <= 0.25:
+            break
+        steps.append(nxt)
+        current = nxt
+    if diff_threshold > 0.0:
+        steps.append(0.0)
+    return steps
+
+
+def _select_candidates_with_threshold(
+    candidates: List[Tuple[int, float, np.ndarray]],
+    max_count: int,
+    diff_threshold: float,
+) -> Tuple[List[Tuple[int, float]], float]:
+    """Pick sharpest distinct frames, relaxing diff_threshold step by step if short.
+
+    When relaxing, prefer unused candidates spread farthest in time (frame index)
+    from already chosen frames, breaking ties by sharpness. Never selects the same
+    frame index twice.
+    """
+    if max_count <= 0 or not candidates:
+        return [], float(diff_threshold)
+
+    n = len(candidates)
+    used = [False] * n
+    chosen_indices: set[int] = set()
+    min_diffs = [float("inf")] * n
+    min_dists = [float("inf")] * n
+    chosen: List[Tuple[int, float]] = []
+    used_threshold = float(diff_threshold)
+
+    def _add(pos: int) -> None:
+        frame_idx, sharpness, thumb = candidates[pos]
+        used[pos] = True
+        chosen_indices.add(frame_idx)
+        chosen.append((frame_idx, sharpness))
+        for j in range(n):
+            if used[j] or candidates[j][0] in chosen_indices:
+                continue
+            diff = float(np.mean(np.abs(candidates[j][2] - thumb)))
+            if diff < min_diffs[j]:
+                min_diffs[j] = diff
+            dist = abs(candidates[j][0] - frame_idx)
+            if dist < min_dists[j]:
+                min_dists[j] = dist
+
+    ranked_positions = sorted(range(n), key=lambda i: candidates[i][1], reverse=True)
+    for pos in ranked_positions:
+        if len(chosen) >= max_count:
+            break
+        if candidates[pos][0] in chosen_indices:
+            continue
+        if min_diffs[pos] >= diff_threshold:
+            _add(pos)
+
+    if len(chosen) < max_count:
+        for threshold in _threshold_steps(diff_threshold):
+            used_threshold = threshold
+            while len(chosen) < max_count:
+                best_pos = -1
+                best_key: Tuple[float, float] = (-1.0, -1.0)
+                for pos in range(n):
+                    if used[pos] or candidates[pos][0] in chosen_indices:
+                        continue
+                    if min_diffs[pos] < threshold:
+                        continue
+                    key = (min_dists[pos], candidates[pos][1])
+                    if key > best_key:
+                        best_key = key
+                        best_pos = pos
+                if best_pos < 0:
+                    break
+                _add(best_pos)
+            if len(chosen) >= max_count:
+                break
+
+    chosen.sort(key=lambda item: item[0])
+    return chosen, used_threshold
+
+
 def _select_candidates(
     candidates: List[Tuple[int, float, np.ndarray]],
     max_count: int,
     diff_threshold: float,
 ) -> List[Tuple[int, float]]:
     """Pick sharpest frames that differ from already chosen frames."""
-    if max_count <= 0 or not candidates:
-        return []
-
-    ranked = sorted(candidates, key=lambda item: item[1], reverse=True)
-    chosen_thumbs: List[np.ndarray] = []
-    chosen: List[Tuple[int, float]] = []
-
-    for frame_idx, sharpness, thumb in ranked:
-        if len(chosen) >= max_count:
-            break
-        if chosen_thumbs:
-            min_diff = min(float(np.mean(np.abs(thumb - prev))) for prev in chosen_thumbs)
-            if min_diff < diff_threshold:
-                continue
-        chosen_thumbs.append(thumb)
-        chosen.append((frame_idx, sharpness))
-
-    chosen.sort(key=lambda item: item[0])
-    return chosen
+    selected, _ = _select_candidates_with_threshold(candidates, max_count, diff_threshold)
+    return selected
 
 
 def _per_video_targets(
@@ -154,8 +223,15 @@ def extract_from_video(
     finally:
         cap.release()
 
-    selected = _select_candidates(candidates, target_count, diff_threshold)
+    selected, used_threshold = _select_candidates_with_threshold(
+        candidates, target_count, diff_threshold
+    )
     if not selected:
+        print(
+            f"WARNING: {video_path.name}: saved only 0 / {target_count} frame(s) "
+            f"({len(candidates)} sharp candidate(s) available).",
+            file=sys.stderr,
+        )
         return []
 
     wanted = {idx: sharpness for idx, sharpness in selected}
@@ -193,6 +269,19 @@ def extract_from_video(
             frame_idx += 1
     finally:
         cap.release()
+
+    if len(saved) < target_count:
+        print(
+            f"WARNING: {video_path.name}: saved only {len(saved)} / {target_count} frame(s) "
+            f"(diff threshold relaxed from {diff_threshold:g} to {used_threshold:.2f}; "
+            f"{len(candidates)} sharp candidate(s) available).",
+            file=sys.stderr,
+        )
+    elif used_threshold < diff_threshold:
+        print(
+            f"{video_path.name}: relaxed diff threshold {diff_threshold:g} -> "
+            f"{used_threshold:.2f} to reach {len(saved)} / {target_count} frame(s)"
+        )
 
     return saved
 
@@ -258,6 +347,13 @@ def run(args: argparse.Namespace) -> List[dict]:
         writer.writerows(all_rows)
 
     print(f"Total saved: {len(all_rows)} frame(s) -> {output_dir}")
+    total_target = sum(targets)
+    if len(all_rows) < total_target:
+        print(
+            f"WARNING: saved only {len(all_rows)} / {total_target} frame(s) across "
+            f"{len(videos)} video(s).",
+            file=sys.stderr,
+        )
     return all_rows
 
 

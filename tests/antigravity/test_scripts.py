@@ -113,6 +113,105 @@ def test_extract_frames_and_overwrite_guard(tmp_path: Path) -> None:
     assert len(rows_again) == len(rows)
 
 
+def _write_slow_moving_video(path: Path, num_frames: int = 45, fps: float = 15.0) -> Path:
+    size = (320, 240)
+    writer = cv2.VideoWriter(
+        str(path),
+        cv2.VideoWriter_fourcc(*"mp4v"),
+        fps,
+        size,
+    )
+    if not writer.isOpened():
+        path = path.with_suffix(".avi")
+        writer = cv2.VideoWriter(
+            str(path),
+            cv2.VideoWriter_fourcc(*"MJPG"),
+            fps,
+            size,
+        )
+    assert writer.isOpened(), "OpenCV VideoWriter failed to open"
+
+    for i in range(num_frames):
+        frame = np.full((size[1], size[0], 3), 20, dtype=np.uint8)
+        x = 80 + i
+        y = 100
+        cv2.rectangle(frame, (x, y), (x + 36, y + 36), (240, 240, 240), -1)
+        cv2.rectangle(frame, (x + 8, y + 8), (x + 28, y + 28), (20, 20, 20), -1)
+        writer.write(frame)
+    writer.release()
+    return path
+
+
+def test_extract_frames_relaxes_threshold_for_slowly_moving_videos(tmp_path: Path) -> None:
+    extract_frames = _load_script("extract_frames")
+    videos_dir = tmp_path / "videos"
+    videos_dir.mkdir()
+    for i in range(7):
+        _write_slow_moving_video(videos_dir / f"box_{i:02d}_count5.mp4", num_frames=45, fps=15.0)
+
+    out_dir = tmp_path / "frames"
+    args = extract_frames.build_parser().parse_args(
+        [
+            str(videos_dir),
+            "--output",
+            str(out_dir),
+            "--total",
+            "40",
+            "--stride",
+            "5",
+            "--min-sharpness",
+            "20",
+            "--diff-threshold",
+            "8.0",
+        ]
+    )
+    rows = extract_frames.run(args)
+    assert len(rows) == 40
+
+    by_video: dict[str, list[int]] = {}
+    for row in rows:
+        by_video.setdefault(row["video"], []).append(int(row["frame_index"]))
+
+    assert len(by_video) == 7
+    assert sorted(len(indices) for indices in by_video.values()) == [5, 5, 6, 6, 6, 6, 6]
+    for indices in by_video.values():
+        assert len(indices) == len(set(indices))
+        assert max(indices) - min(indices) >= 25
+
+
+def test_extract_frames_warns_when_target_missed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    extract_frames = _load_script("extract_frames")
+    video = _write_slow_moving_video(tmp_path / "short.mp4", num_frames=15, fps=10.0)
+    out_dir = tmp_path / "frames_short"
+
+    args = extract_frames.build_parser().parse_args(
+        [
+            str(video),
+            "--output",
+            str(out_dir),
+            "--max-per-video",
+            "6",
+            "--stride",
+            "5",
+            "--min-sharpness",
+            "20",
+            "--diff-threshold",
+            "8.0",
+        ]
+    )
+    rows = extract_frames.run(args)
+    assert len(rows) == 3
+    indices = [int(row["frame_index"]) for row in rows]
+    assert len(indices) == len(set(indices))
+
+    captured = capsys.readouterr()
+    assert "WARNING" in captured.err
+    assert "3 / 6" in captured.err
+
+
 def test_split_dataset_by_video_no_leakage(tmp_path: Path) -> None:
     split_dataset = _load_script("split_dataset")
 
