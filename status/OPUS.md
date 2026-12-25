@@ -32,7 +32,9 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 - A capacitor lying inside the open box was not read: the phone focused on the tripod arm in the middle of the picture, so the print was blurred. No rating was shown, which is right. Keep the tripod out of the middle.
 - About 27 pictures a second with reading only. With the live count on it was 5 to 16; the video no longer waits for the count and now runs at about 18.
 - After Start checking only 2 or 3 of the same 4 standing tops were marked. Cause: the check for shine dropped clean tops with white wires. Fixed for boxes with fewer than 25 tops: a top counts when the trained model and the OpenCV counter both see it. The lying capacitor is now found too (`lying.py`, made by GPT-6.3 Astra).
-- After the fix, on 3 real 4K phone pictures of 4 standing and 1 lying: 5 of 5 in both modes. Live at 21:57, with the blank side of the lying one up: 5 of 5 in 30 of 30 looks in Adjust and 20 of 20 in checking, at about 27 and 31 pictures a second. The first live try missed the lying one, because the finder needed the print; Astra fixed it. On one older, smaller picture (video size, enlarged) 1 of the 4 standing was missed.
+- After the fix, on 3 real 4K phone pictures of 4 standing and 1 lying: 5 of 5 in both modes. Live at 21:57, with the blank side of the lying one up: 5 of 5 in 30 of 30 looks in Adjust and 20 of 20 in checking, at about 27 and 31 pictures a second. The first live try missed the lying one, because the finder needed the print; Astra fixed it.
+- In Adjust the text search slowed the video to about 12 pictures a second. It now rests 1 s after a miss: about 29 to 35 on average, 5 of 5 all the time.
+- Once the phone itself stopped its camera ("Camera capture failed") after about 47 s. The app started the video again by itself. Cause not known. On one older, smaller picture (video size, enlarged) 1 of the 4 standing was missed.
 - The check for shine still works in a full box. With white wires it can drop real tops there. That gives Amber or Red, not a wrong Green.
 - On sample photos the auto zoom gave no wrong rating. The hand photo of 2.00 was never read.
 

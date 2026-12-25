@@ -9,6 +9,7 @@ import itertools
 import logging
 import re
 import threading
+import time
 from typing import Iterator, List, Optional, Tuple
 
 import cv2
@@ -23,6 +24,7 @@ _STEPS = 1100, 900      # a tile edge can cut a print, so each look uses the oth
 _SIDE = 960                # the zoomed picture
 _TRIES = 4
 _AGREE = 3                 # the same rating this many times in a row
+_REST = 1.0                # seconds without a search after a miss, because a search slows the video
 _MISSES = 2                # then the old reading goes away
 # The print has "2.00 MFD 440" on one line and "VAC" under it.
 _VOLTS = re.compile(r"MFD\W*([0-9]{3})(?![0-9])|^([0-9]{3})$", re.IGNORECASE)
@@ -109,6 +111,7 @@ class CloseUpReader:
     def __init__(self, close_up: CloseUp) -> None:
         self._close_up = close_up
         self._busy = threading.Lock()
+        self._next = 0.0
         self.reset()
 
     def reset(self) -> None:
@@ -118,13 +121,16 @@ class CloseUpReader:
 
     def show(self, image: np.ndarray) -> Tuple[Optional[ParsedCapacitor], Optional[np.ndarray]]:
         """Starts a read if none is running, and gives the last agreed one with its zoomed picture."""
-        if self._busy.acquire(blocking=False):
+        if time.monotonic() >= self._next and self._busy.acquire(blocking=False):
             threading.Thread(target=self._work, args=(image,), daemon=True).start()
         return self.result
 
     def _work(self, image: np.ndarray) -> None:
         try:
-            self.add(*self._close_up.look(image))
+            read, picture = self._close_up.look(image)
+            self.add(read, picture)
+            if read is None:
+                self._next = time.monotonic() + _REST
         except Exception:
             log.exception("The close-up was not read")
         finally:
