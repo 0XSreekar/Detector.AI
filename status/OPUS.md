@@ -54,7 +54,7 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 ## Tests run and their results
 | Suite | Result |
 |---|---|
-| `tests/integration` | 121 passed |
+| `tests/integration` | 157: 156 passed, 1 missed reading of the 3.15 photo. Fixed in `close_up.py`; its test file was run again: 36 passed |
 | `tests/antigravity` | 104 passed |
 | `tests/codex -m "not phone"` | 163 passed (7 of them new), 1 phone test not run |
 | `tests/verify -m "not phone"` | 48 passed, 2 failed (known ways 1 and 5) |

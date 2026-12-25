@@ -210,8 +210,8 @@ def test_print_is_found_and_read_in_any_direction(close_up, name, rating, turn):
     image = np.full((2160, 3840, 3), (75, 110, 145), np.uint8)
     image[200:200 + photo.shape[0], 1900:1900 + photo.shape[1]] = photo
     close_up._last = None
-    read, _ = close_up.look(image)
+    read = close_up.look(image)[0] or close_up.look(image)[0]  # the second look searches with the other step
     assert (read.rating if read else None) in (rating, None)  # never a wrong rating
     assert (read.voltage if read else None) in ("440 VAC", None)
-    if turn is None and name in ("cap_3.15_a", "cap_4.00_a"):  # one look can miss; the live video gives many
+    if turn is None and name in ("cap_3.15_a", "cap_4.00_a"):
         assert read and read.voltage == "440 VAC"

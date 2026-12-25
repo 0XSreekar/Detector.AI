@@ -5,6 +5,7 @@ For the Adjust view only: held in a hand or lying on a box. It never changes the
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import logging
 import re
 import threading
@@ -17,7 +18,8 @@ from capqc.contracts import ParsedCapacitor, TextLine, TextReader
 from capqc.rating_parser import parse_capacitor
 
 log = logging.getLogger(__name__)
-_TILE, _STEP = 1280, 900   # small print is lost if the whole 4K picture is searched at once. They overlap by one capacitor
+_TILE = 1280            # small print is lost if the whole 4K picture is searched at once
+_STEPS = 1100, 900      # a tile edge can cut a print, so each look uses the other step
 _SIDE = 960                # the zoomed picture
 _TRIES = 4
 _AGREE = 3                 # the same rating this many times in a row
@@ -58,6 +60,7 @@ class CloseUp:
         self._ratings, self._least = cfg["ratings"], cfg["capacitor"]["min_confidence"]
         self._finder, self._reader = finder, reader
         self._last: Optional[Spot] = None
+        self._steps = itertools.cycle(_STEPS)
 
     def look(self, image: np.ndarray) -> Tuple[Optional[ParsedCapacitor], Optional[np.ndarray]]:
         """The print and the zoomed picture. Without a clear rating the print is None."""
@@ -77,9 +80,9 @@ class CloseUp:
     def _search(self, image: np.ndarray) -> Iterator[Spot]:
         """Long lines of text. Where a word of our print is seen they come at once, the others at the end."""
         height, width = image.shape[:2]
-        others = []
-        for y in range(0, max(1, height - _TILE + _STEP), _STEP):
-            for x in range(0, max(1, width - _TILE + _STEP), _STEP):
+        step, others = next(self._steps), []
+        for y in range(0, max(1, height - _TILE + step), step):
+            for x in range(0, max(1, width - _TILE + step), step):
                 lines = self._finder.read(image[y:y + _TILE, x:x + _TILE])
                 spots = sorted((_spot(line, x, y) for line in lines), key=lambda s: -s[0])
                 spots = [spot for ratio, spot in spots if ratio > 4 and spot[2] > 120]
