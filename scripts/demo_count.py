@@ -294,7 +294,18 @@ def run(args: argparse.Namespace) -> int:
     if args.max_frames is not None and args.max_frames <= 0:
         raise ValueError("--max-frames must be positive")
 
-    counter = LidCounter(cfg, sample=args.sample)
+    model_path = Path(cfg["lids"]["model"])
+    if not args.model and not model_path.is_file():
+        from capqc.circle_lids import CircleLidDetector
+
+        print("No trained model: finding the white tops directly")
+        counter = LidCounter(
+            cfg,
+            detector=CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"]),
+            sample=args.sample,
+        )
+    else:
+        counter = LidCounter(cfg, sample=args.sample)
     expected = args.sample if args.sample is not None else int(cfg["box"]["quantity"])
     sample_mode = args.sample is not None
 

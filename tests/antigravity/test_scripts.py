@@ -533,7 +533,12 @@ def test_demo_count_prints_final_summary(
                 pass
 
         class _FakeCounter:
-            def __init__(self, cfg: dict, sample: int | None = None) -> None:
+            def __init__(
+                self,
+                cfg: dict,
+                detector: object = None,
+                sample: int | None = None,
+            ) -> None:
                 self._n = 0
 
             def update(self, frame: Frame):
@@ -548,6 +553,19 @@ def test_demo_count_prints_final_summary(
             def reset(self) -> None:
                 self._n = 0
 
+        fake_circle_mod = ModuleType("capqc.circle_lids")
+
+        class _FakeCircleLidDetector:
+            names = {"lid", "empty_slot"}
+
+            def __init__(self, rows: int = 10, cols: int = 5) -> None:
+                pass
+
+            def detect(self, image: np.ndarray) -> list:
+                return []
+
+        fake_circle_mod.CircleLidDetector = _FakeCircleLidDetector  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "capqc.circle_lids", fake_circle_mod)
         monkeypatch.setattr(demo_count, "RealTimeVideoFileSource", _FakeSource)
         monkeypatch.setattr(demo_count, "LidCounter", _FakeCounter)
         monkeypatch.setattr(demo_count.cv2, "imshow", lambda *a, **k: None)
@@ -990,3 +1008,108 @@ def test_prelabel_keeps_edited_labels_and_rejects_duplicate_stems(
     )
     assert summary4["kept_labels"] == 2
     assert (out_dir / "labels" / "a.txt").read_text(encoding="utf-8") == edited
+
+
+def test_demo_count_uses_circle_lids_only_without_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from capqc.contracts import ModelMissing
+
+    demo_count = _load_script("demo_count")
+    created_detectors: list[tuple[int, int]] = []
+    counter_calls: list[tuple[object, int | None]] = []
+
+    class _FakeCircleLidDetector:
+        names = {"lid", "empty_slot"}
+
+        def __init__(self, rows: int = 10, cols: int = 5) -> None:
+            created_detectors.append((rows, cols))
+
+        def detect(self, image: np.ndarray) -> list:
+            return []
+
+    fake_circle_mod = ModuleType("capqc.circle_lids")
+    fake_circle_mod.CircleLidDetector = _FakeCircleLidDetector  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "capqc.circle_lids", fake_circle_mod)
+
+    class _FakeSource:
+        def __init__(self, path: Path) -> None:
+            self._path = path
+
+        def frames(self):
+            return iter(())
+
+        def close(self) -> None:
+            pass
+
+    class _FakeCounter:
+        def __init__(
+            self,
+            cfg: dict,
+            detector: object = None,
+            sample: int | None = None,
+        ) -> None:
+            counter_calls.append((detector, sample))
+            if detector is None and not Path(cfg["lids"]["model"]).is_file():
+                raise ModelMissing(f"Counting model not trained: {cfg['lids']['model']}")
+
+    monkeypatch.setattr(demo_count, "RealTimeVideoFileSource", _FakeSource)
+    monkeypatch.setattr(demo_count, "LidCounter", _FakeCounter)
+    monkeypatch.setattr(demo_count.cv2, "destroyAllWindows", lambda *a, **k: None)
+
+    cfg_data = yaml.safe_load((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+    cfg_data["lids"]["model"] = str(tmp_path / "missing.pt")
+    cfg_path = tmp_path / "config.yaml"
+    cfg_path.write_text(yaml.safe_dump(cfg_data), encoding="utf-8")
+
+    rc_no_model = demo_count.main(
+        ["--config", str(cfg_path), "--source", str(tmp_path / "dummy.mp4"), "--sample", "5"]
+    )
+    assert rc_no_model == 0
+    assert created_detectors == [(cfg_data["box"]["rows"], cfg_data["box"]["cols"])]
+    assert len(counter_calls) == 1
+    assert isinstance(counter_calls[0][0], _FakeCircleLidDetector)
+    assert counter_calls[0][1] == 5
+    assert "No trained model: finding the white tops directly" in capsys.readouterr().out
+
+    # Named missing model -> CircleLidDetector is not used and the error is preserved.
+    created_detectors.clear()
+    counter_calls.clear()
+    rc_named_missing = demo_count.main(
+        [
+            "--config",
+            str(cfg_path),
+            "--source",
+            str(tmp_path / "dummy.mp4"),
+            "--model",
+            str(tmp_path / "named_missing.pt"),
+        ]
+    )
+    assert rc_named_missing == 1
+    assert created_detectors == []
+    assert counter_calls == [(None, None)]
+    assert "Counting model not trained" in capsys.readouterr().err
+
+    # Named existing model -> CircleLidDetector is not used.
+    existing_model = tmp_path / "real.pt"
+    existing_model.write_bytes(b"weights")
+    created_detectors.clear()
+    counter_calls.clear()
+    rc_named_exists = demo_count.main(
+        [
+            "--config",
+            str(cfg_path),
+            "--source",
+            str(tmp_path / "dummy.mp4"),
+            "--model",
+            str(existing_model),
+            "--sample",
+            "5",
+        ]
+    )
+    assert rc_named_exists == 0
+    assert created_detectors == []
+    assert counter_calls == [(None, 5)]
+    assert "No trained model" not in capsys.readouterr().out
