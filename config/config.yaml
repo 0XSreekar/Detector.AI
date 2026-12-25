@@ -16,7 +16,7 @@ capture:
   source: "phone"          # phone, or a path to a video or image
   width: 3840
   height: 2160
-  zoom: 3.0                # position A, 75 cm: 3.0. Position B, about 28 cm: 1.0
+  zoom: 1.0                # 1x. Change it on the page with Adjust
   codec: "h265"
   bit_rate: 40000000
   port: 27183

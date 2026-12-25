@@ -64,6 +64,10 @@ class BoxSession:
         self._count = None
         self._interrupted = True
 
+    def restart(self) -> None:
+        """The operator starts again and nothing was read yet."""
+        self._start_run()
+
     def clear_count(self) -> None:
         self._count = None
 

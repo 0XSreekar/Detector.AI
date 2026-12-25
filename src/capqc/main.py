@@ -12,6 +12,7 @@ from typing import Iterable, Optional
 
 import cv2
 import numpy as np
+from pydantic import BaseModel, Field
 
 from capqc.config import load_config
 from capqc.contracts import AppState, Frame, ModelMissing, Overlay, Scene, SourceError, Status
@@ -57,6 +58,41 @@ def draw(image: np.ndarray, overlays: Iterable[Overlay], width: int) -> np.ndarr
             cv2.putText(out, item.text, points[0], cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
             cv2.putText(out, item.text, points[0], cv2.FONT_HERSHEY_SIMPLEX, 0.8, colour, 2, cv2.LINE_AA)
     return out
+
+
+class Camera:
+    """What the operator sets on the page. While adjusting, the picture is shown and nothing is checked."""
+
+    MIN_ZOOM, MAX_ZOOM = 1.0, 5.0
+
+    def __init__(self, zoom: float) -> None:
+        self.adjusting, self.zoom = True, float(zoom)
+
+    def set(self, adjusting: Optional[bool] = None, zoom: Optional[float] = None) -> dict:
+        if zoom is not None:
+            self.zoom = round(min(max(zoom, self.MIN_ZOOM), self.MAX_ZOOM), 1)
+        if adjusting is not None:
+            self.adjusting = adjusting
+        return self.snapshot()
+
+    def snapshot(self) -> dict:
+        return {"adjusting": self.adjusting, "zoom": self.zoom,
+                "min_zoom": self.MIN_ZOOM, "max_zoom": self.MAX_ZOOM}
+
+
+class CameraChange(BaseModel):
+    adjusting: Optional[bool] = None
+    zoom: Optional[float] = Field(default=None, allow_inf_nan=False)
+
+
+def add_camera_routes(app, camera: Camera) -> None:
+    @app.get("/camera")
+    async def get_camera() -> dict:
+        return camera.snapshot()
+
+    @app.post("/camera")
+    async def set_camera(change: CameraChange) -> dict:
+        return camera.set(change.adjusting, change.zoom)
 
 
 class Pipeline:
@@ -130,6 +166,12 @@ class Pipeline:
         reds = self.session.capacitor_reds
         self._state.update(status=Status.RED if reds else Status.NONE, message=". ".join([*reds, message]))
 
+    def preview(self, frame: Frame) -> None:
+        """Adjusting the camera: the picture only."""
+        self._state.update(scene=Scene.EMPTY, status=Status.NONE, count=None, label=None, verdict=None,
+                           message="Adjust the camera, then press Start checking")
+        self._publish(frame, [])
+
     def interrupted(self) -> None:
         """The video stopped and has started again."""
         self.session.interrupt()
@@ -138,6 +180,14 @@ class Pipeline:
         self._scene, self._belt_seen = Scene.EMPTY, True
         self._state.update(scene=Scene.EMPTY, count=None, label=None, verdict=None)
         self._show_waiting("The video stopped. This box must be checked by hand")
+
+    def adjusted(self) -> None:
+        """Adjusting is over. A run that had already begun cannot be Green any more."""
+        begun = self.session.capacitors_read > 0
+        self.interrupted()
+        if not begun:
+            self.session.restart()
+            self._state.update(status=Status.NONE, message="Ready")
 
     def _read_capacitors(self, frame: Frame):
         for read in self._capacitors.update(frame) or []:
@@ -221,15 +271,19 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup), counter, StickerReader(cfg, primary, backup))
 
 
-def run(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
+def run(cfg: dict, state: AppState, source: str, stop: threading.Event,
+        camera: Optional[Camera] = None) -> None:
     from capqc.capture import open_source
 
     state.update(message="Loading the reading models")
     pipeline = build(cfg, state)
     model_error = state.snapshot()["error"]
-    started = False
+    started = adjusted = False
     while not stop.is_set():
         try:
+            if camera:
+                cfg["capture"]["zoom"] = camera.zoom
+            zoom = cfg["capture"]["zoom"]
             video = open_source(source, cfg)
             try:
                 if started:
@@ -237,13 +291,24 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
                 else:
                     state.update(message="Ready")
                 for frame in video.frames():
-                    started = True
-                    state.update(error=model_error)
-                    pipeline.step(frame)
                     if stop.is_set():
                         return
+                    state.update(error=model_error)
+                    if camera and camera.zoom != zoom:
+                        break
+                    if camera and camera.adjusting:
+                        pipeline.preview(frame)
+                        adjusted = True
+                        continue
+                    if adjusted:
+                        pipeline.adjusted()
+                        adjusted = False
+                    started = True
+                    pipeline.step(frame)
             finally:
                 video.close()
+            if camera and camera.zoom != zoom:
+                continue
             if source != "phone":
                 state.update(message="The video has ended")
                 return
@@ -257,9 +322,10 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
             stop.wait(_RETRY_SECONDS)
 
 
-def _guarded(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
+def _guarded(cfg: dict, state: AppState, source: str, stop: threading.Event,
+             camera: Optional[Camera] = None) -> None:
     try:
-        run(cfg, state, source, stop)
+        run(cfg, state, source, stop, camera)
     except Exception as error:  # a silent dead thread would leave an old Green on the screen
         log.exception("The app has stopped")
         state.update(error=f"The app has stopped: {error}", status=Status.NONE)
@@ -278,12 +344,16 @@ def main() -> None:
     cfg = load_config(args.config)
     state = AppState()
     stop = threading.Event()
-    worker = threading.Thread(
-        target=_guarded, args=(cfg, state, args.source or cfg["capture"]["source"], stop), daemon=True)
+    source = args.source or cfg["capture"]["source"]
+    camera = Camera(cfg["capture"]["zoom"]) if source == "phone" else None
+    app = create_app(state)
+    if camera:
+        add_camera_routes(app, camera)
+    worker = threading.Thread(target=_guarded, args=(cfg, state, source, stop, camera), daemon=True)
     worker.start()
     print(f"Open http://{cfg['web']['host']}:{cfg['web']['port']} in the browser. Ctrl+C stops.")
     try:
-        uvicorn.run(create_app(state), host=cfg["web"]["host"], port=cfg["web"]["port"],
+        uvicorn.run(app, host=cfg["web"]["host"], port=cfg["web"]["port"],
                     log_level="warning", timeout_graceful_shutdown=2)
     finally:
         stop.set()
