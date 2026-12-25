@@ -52,3 +52,15 @@ def test_scene_changes_only_after_settle_frames():
     assert seen == [Scene.EMPTY] * 3 + [Scene.CLOSED_BOX]
     detector.update(belt())
     assert detector.update(box(WHITE)) is Scene.CLOSED_BOX
+
+
+@pytest.mark.parametrize("light", [0.5, 0.7, 1.2])
+@pytest.mark.parametrize("name,expected", [
+    ("box_full_50", Scene.OPEN_BOX), ("box_open_5", Scene.OPEN_BOX), ("belt_2.50", Scene.CAPACITOR)])
+def test_photos_in_other_light(name, expected, light):
+    image = np.clip(photo(f"{name}.jpg") * light, 0, 255).astype(np.uint8)
+    assert SceneDetector(load_config()).look(image) is expected
+
+
+def test_dim_empty_belt_is_empty():
+    assert SceneDetector(load_config()).look((belt() * 0.5).astype(np.uint8)) is Scene.EMPTY
