@@ -39,7 +39,7 @@ Open the video, pause it and zoom in on the rating.
 | Result | Use this position for everything |
 |---|---|
 | Rating is sharp | **A:** 75 cm, zoom 3 |
-| Rating is blurry | **B:** about 28 cm, zoom 1. Set `zoom: 1.0` in `config/config.yaml` |
+| Rating is blurry | **B:** about 28 cm, zoom 1. This is the setting now: BOSS chose 1x |
 
 Fix the phone there and do not move it again. Training videos and live use must have the same height and the same zoom.
 
@@ -76,6 +76,8 @@ PYTHONPATH=src ../qc-venv/bin/python -m capqc.main --source phone
 ```
 
 Then open http://127.0.0.1:8000 in the browser. A video file works in place of `phone`. `Ctrl+C` stops the app.
+
+The app opens in **Adjust**: the picture only, nothing is checked and no alarm sounds. Move the phone, set the zoom (1x at the start), then press **Start checking**. **Adjust camera** brings you back. If capacitors were already read, that box can no longer be Green. A zoom set on the page is forgotten when the app stops; the lasting one is `capture.zoom` in `config/config.yaml`.
 
 **Put a dark cloth under everything.** On a brown table or floor the app can take the table for an open box.
 

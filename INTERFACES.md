@@ -72,6 +72,8 @@ The full real sticker: `2.50 MFD`, `±5%, 440V, 50 Hz`, `PPW 440V`, `CAN SIZE : 
 | `GET /` | The operator screen |
 | `GET /video` | Live video as MJPEG with the overlays |
 | `GET /state` | JSON from `AppState.snapshot()` |
+| `GET /camera` | `{"adjusting", "zoom", "min_zoom", "max_zoom"}`. Phone only, else 404. Lives in `main.py` |
+| `POST /camera` | JSON with `adjusting` and/or `zoom`. A new zoom restarts the phone video |
 | `GET /log` | JSON list of finished boxes, newest first |
 
 ## Full code: `src/capqc/contracts.py`

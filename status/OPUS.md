@@ -1,5 +1,5 @@
 # STATUS: OPUS
-State: ready for BOSS to test with the phone
+State: ready for BOSS to test with the phone (connected, running at 1x)
 
 ## Done
 - Contracts, settings, `config.py`, `scene.py`, `session.py`, `main.py`. All modules are joined.
@@ -62,7 +62,9 @@ Edited copies of the two training photos, so these numbers are better than real 
 Whole app with the trained model, on made videos: full box Green 50/50, one missing Red 49, about 30 pictures a second.
 
 ## Not tested
-- The phone: `scrcpy` and `adb` are installed, but no phone was connected.
+- Phone, 25 Dec, Galaxy S25 FE, Android 17: connected, 3840x2160, about 30 fps, zoom and Adjust/Start work. One open box with 5 loose capacitors at 1x: 4 counted, the fifth was half under the flap. Expected 50, so Red is right. Not tested on the phone: reading a rating, a sticker, a full box, a Green.
+- At that height a capacitor would be about 250 pixels long (from the lid size), the smallest the reader accepts. At 1x the phone must come down to about 28 cm above the lids.
+- Sonnet has not checked Adjust.
 - A real belt, real moving capacitors, real light, worn prints, a real photo of touching capacitors.
 - A real box with a capacitor missing. All holes were painted into the photo. Only two real photos of open boxes exist.
 - The trained model on a real box that was not in its training. The model that had never seen the full-box photo counted 50 of 50 in it, but was unsure about holes.

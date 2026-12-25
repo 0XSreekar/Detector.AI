@@ -22,7 +22,7 @@ Fixed facts:
 - Capacitors move one after another with the print facing up. They can be anywhere in the picture and at any angle.
 - The box sticker faces up.
 - One box holds one type, 50 capacitors, one layer, 10 rows of 5. The next box may be another type.
-- Everything is live. No buttons during a run.
+- Everything is live. No buttons during a run. BOSS adjusts the camera first, then presses Start.
 - A doubtful result is never shown as Green.
 - The screen shows the brand, rating, voltage, tolerance and date. Only the rating decides.
 
