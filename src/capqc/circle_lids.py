@@ -180,7 +180,9 @@ class CircleLidDetector:
         patches, masks, floor = _patches(centers, np.full(len(centers), r), gray, white, brown)
         core = masks[:, _D < .65].mean(axis=1)/255
         fill = disk[:, _D < .82].mean(axis=1)/255
-        texture = rims[:, _D < .6].std(axis=1)/light
+        # Sockets, leads or wires leave something dark on a real top. Glare and a plain cap do not.
+        core_gray = rims[:, _D < .6]
+        marked = core_gray.min(axis=1) < .53*core_gray.mean(axis=1)
         out, holes = [], []
         occupied = np.zeros((self.rows, self.cols), bool)
         for i, (x, y) in enumerate(centers):
@@ -191,7 +193,7 @@ class CircleLidDetector:
             cx, cy, rad, vote = candidates[i]
             bright = patches[i][_D < .72].mean() / light
             clear = vote > .24
-            if (vote and (clear or bright > .53) and texture[i] > .025
+            if (vote and (clear or bright > .53) and marked[i]
                     and core[i] > .22 and fill[i] > .32 and width < .25 and frac < .45
                     and cavity[_D < .65].mean() < .08 and _arc(rims[i], disk[i], light, clear)
                     and cv2.blur(covers[i], (7, 7))[_D < .87].max() < 215):
