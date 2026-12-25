@@ -607,8 +607,9 @@ def test_contradiction_at_the_find_zone_skips_the_old_search(cfg, fake, make_lin
 # Moving labels. The network is fake, but the accumulation of probabilities is real.
 
 
-def digits(rating="2.50", weakest=0.8):
-    scores = np.array([0.9, weakest, 0.9])
+def digits(rating="2.50", weakest=0.95):
+    # Clear digits reach the certainty thresholds before the minimum picture counts.
+    scores = np.array([0.95, weakest, 0.95])
     probabilities = np.repeat(((1 - scores) / 10)[:, None], 11, axis=1)
     probabilities[range(3), [int(rating[0]), int(rating[2]), int(rating[3])]] = scores
     return probabilities
@@ -659,10 +660,11 @@ def test_unsure_heading_waits_for_the_mark_before_adding_pictures(moving, plain,
     assert result.details.voltage and finder.read.call_count == 5
 
 
-def test_unreadable_heading_retries_every_five_and_only_flips_on_a_clear_win(moving, plain):
+@pytest.mark.parametrize("weakest, pictures", [(0.95, 10), (0.8, 11)])
+def test_unreadable_heading_retries_every_five_and_only_flips_on_a_clear_win(moving, plain, weakest, pictures):
     covered = np.zeros((3, 11))
     covered[:, 10] = 1
-    net = with_look(*[covered] * 10, *[digits()] * 10)
+    net = with_look(*[covered] * 10, *[digits(weakest=weakest)] * pictures)
     reader = moving(net)
     assert not play(reader, [plain] * 6)
     track = reader._tracks[0]
@@ -672,10 +674,14 @@ def test_unreadable_heading_retries_every_five_and_only_flips_on_a_clear_win(mov
     net.find.side_effect = [(0.6, ZONE), (0.95, zone), (0.5, ZONE), (0.8, zone)]
     assert not play(reader, [plain] * 5)
     assert net.find.call_count == 4 and original.pictures == 10
-    (result,) = play(reader, [plain] * 10)
-    assert (result.status, result.rating, result.frames, result.votes) == (Status.GREEN, "2.50", 20, 10)
+    # Even the weaker digits are readable by picture five, so keep the corrected heading.
+    assert not play(reader, [plain] * 5)
+    rating, certainty = track.evidence.answer()
+    assert rating == "2.50" and certainty >= 0.9
+    (result,) = play(reader, [plain] * (pictures - 5))
+    assert (result.status, result.rating, result.frames, result.votes) == (Status.GREEN, "2.50", 10 + pictures, pictures)
     assert track.evidence is not original and track.zone == zone
-    assert net.find.call_count == 6 and net.look.call_count == 20
+    assert net.find.call_count == 6 and net.look.call_count == 10 + pictures
     cut = net.look.call_args.args[0]
     assert cut[:, :480].mean() > cut[:, 480:].mean()
 
@@ -698,7 +704,7 @@ def test_green_fills_only_print_details_once_on_last_cut(moving, plain, fake, ma
     later = digits()
     if votes == 1:  # "covered" wins over the middle digit without confirmation
         later[1] = 0
-        later[1, [5, 10]] = (0.2, 0.8)
+        later[1, [5, 10]] = (0.04, 0.96)
     net = with_look(digits(), *[later] * (pictures - 1))
     finder = fake()
     finder.read = Mock(return_value=[make_line("4.00 MFD 450V ±5% 01.2027")])
@@ -774,6 +780,7 @@ def test_evidence_needs_both_pictures_and_certainty(moving, cfg, plain, make_lin
     reader = moving(with_look(*[digits()] * (minimum + 1)), text)
     assert not play(reader, [plain] * minimum)  # one fewer read than required, despite high certainty
     evidence = reader._tracks[0].evidence
+    assert evidence.answer(confirmed=normal)[1] >= threshold
 
     def answer(confirmed=False):
         assert not confirmed or normal

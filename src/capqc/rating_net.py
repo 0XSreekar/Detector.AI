@@ -18,6 +18,9 @@ Zone = Tuple[float, float, float, float]
 # A pale or soft digit looks a little like a covered one, so "covered" weighs less by this much in each picture. Measured
 # on 720 capacitors with labels that no training has seen: 0.5 gave no wrong one of our ratings on 480 undamaged ones.
 _PALE = (0.5, 3.0)
+# Pictures of one capacitor share their blur, so they are not independent proofs. With full weight 3 of 950 capacitors
+# with unseen labels were read wrong, with 0.5 and 0.3 none.
+_WEIGHT = 0.3
 _LOOKS = ((0, 0, 1.0), (3, 0, 1.02), (-3, 1, 0.98), (0, -2, 1.03), (1, 2, 0.97))  # moved and scaled a little
 
 
@@ -68,6 +71,16 @@ def networks():
     return torch, Finder(), Reader()
 
 
+def _page(body: np.ndarray) -> Tuple[np.ndarray, float, float]:
+    """The body in the middle of the training size, not stretched, and its top and height there in shares."""
+    gray = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY) if body.ndim == 3 else body
+    height = min(HEIGHT, round(gray.shape[0] * WIDTH / gray.shape[1]))
+    gray = cv2.resize(gray, (WIDTH, height), interpolation=cv2.INTER_LINEAR)
+    above = (HEIGHT - height) // 2
+    page = cv2.copyMakeBorder(gray, above, HEIGHT - height - above, 0, 0, cv2.BORDER_REPLICATE)
+    return page, above / HEIGHT, height / HEIGHT
+
+
 def normal(x):
     """The same light and contrast for every picture."""
     return (x - x.mean((2, 3), keepdim=True)) / (x.std((2, 3), keepdim=True) + 4)
@@ -91,17 +104,17 @@ class RatingNet:
 
     def find(self, body: np.ndarray) -> Tuple[float, Zone]:
         """How sure it is that the print is upright, and the place of "2.50 MFD": left, top, right, bottom as shares."""
-        gray = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY) if body.ndim == 3 else body
-        found = self._run(self._finder, [cv2.resize(gray, SMALL, interpolation=cv2.INTER_AREA)])[0]
+        page, above, height = _page(body)
+        found = self._run(self._finder, [cv2.resize(page, SMALL, interpolation=cv2.INTER_AREA)])[0]
         a, b, c = found[:6].reshape(3, 2)
         middle, half = (b + c) / 2, np.abs(np.stack([b - a, c - a])).max(0) / 2 * _TEXT
-        left, top, right, bottom = np.clip([*(middle - half), *(middle + half)], 0, 1)
+        (left, top), (right, bottom) = middle - half, middle + half
+        left, top, right, bottom = np.clip([left, (top - above) / height, right, (bottom - above) / height], 0, 1)
         return float(1 / (1 + np.exp(-found[6]))), (left, top, right, bottom)
 
     def look(self, body: np.ndarray) -> Tuple[float, np.ndarray]:
         """How sure it is that the print is upright, and the 3 x 11 probabilities of the digits."""
-        gray = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY) if body.ndim == 3 else body
-        gray = cv2.resize(gray, (WIDTH, HEIGHT), interpolation=cv2.INTER_LINEAR)
+        gray = _page(body)[0]
         found = self._run(self._finder, [cv2.resize(gray, SMALL, interpolation=cv2.INTER_AREA)])[0]
         corners = (found[:6].reshape(3, 2) * [WIDTH, HEIGHT]).astype(np.float32)
         frame, middle = np.float32([[0, 0], [CUT[0], 0], [0, CUT[1]]]), np.float32(CUT) / 2
@@ -144,6 +157,7 @@ class Evidence:
         if not self.pictures:
             return None, 0.0
         log = self._log.copy()
+        log *= _WEIGHT
         log[:, UNREADABLE] -= self.pictures * _PALE[confirmed]
         shares = np.exp(log - log.max(-1, keepdims=True))
         shares /= shares.sum(-1, keepdims=True)

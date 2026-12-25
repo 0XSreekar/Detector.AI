@@ -18,7 +18,7 @@ from capqc.contracts import AppState, Frame, ParsedCapacitor, Status, TextLine
 from capqc.loose_count import LooseCounter
 from capqc.lying import find_lying
 from capqc.ocr_engine import PrimaryReader
-from capqc.rating_net import Evidence
+from capqc.rating_net import Evidence, _page
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples"
 
@@ -256,12 +256,18 @@ def test_evidence_of_many_pictures():
     assert evidence.answer() == (None, 0.0)
     evidence.add(digits)
     assert evidence.answer()[0] == "2.50" and evidence.answer()[1] < 0.7
-    for _ in range(14):
+    for _ in range(49):
         evidence.add(digits)
-    assert evidence.answer()[0] == "2.50" and evidence.answer()[1] > 0.995 and evidence.pictures == 15
+    assert evidence.answer()[0] == "2.50" and evidence.answer()[1] > 0.995 and evidence.pictures == 50
     covered = digits.copy()
     covered[1] = 0.01
     covered[1, 10] = 0.9
-    for _ in range(40):
+    for _ in range(100):
         evidence.add(covered)
     assert evidence.answer()[0] is None  # a digit that cannot be read
+
+
+def test_body_is_not_stretched_for_the_network():
+    page, above, height = _page(np.full((454, 960, 3), 200, np.uint8))
+    assert page.shape == (512, 960) and above == 29 / 512 and height == 454 / 512
+    assert _page(np.zeros((521, 960), np.uint8))[0].shape == (512, 960)
