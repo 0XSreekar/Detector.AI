@@ -1,7 +1,25 @@
 # STATUS: Sonnet
 State: ready for review
 
-Commit d4251f5. Rechecked now: circle_lids, scene. session, main, demo_count were checked one commit earlier; other files earlier still. Sample photos with painted changes, drawn scenes, fake readers. No lid model. Phone and real belt: not checked.
+Commit 1b692b2. Rechecked now: trained_lids and main.build (next two sections). Older sections, from d4251f5 and earlier: session, main, demo_count were checked one commit earlier; other files earlier still. Sample photos with painted changes, drawn scenes, fake readers. No lid model there. Phone and real belt: not checked.
+
+## src/capqc/trained_lids.py: FAIL (commit 1b692b2, models/lids.pt)
+All pictures are edited copies of box_full_50 and box_open_5, the two photos the model was trained on. Nothing here says how it does on a new box. Full-box mode, five frames.
+False Green:
+- A white disc (r45, 230 grey) in a hole, crossed by one dark line 7 px (in the 1010x1315 photo): GREEN at 5 of 50 positions, e.g. (394,895), (489,218), (603,1137). CircleLidDetector is GREEN at 50 of 50.
+- A flap over the end row plus 5 loose lids beyond the other end: GREEN 50 (brown and white flap). Same with CircleLidDetector. Fault is in lid_counter, already listed.
+Wrong Red on a full box:
+- Turned 225 degrees: RED 49 (240: AMBER 49). 72 angles tried; CircleLidDetector GREEN at all.
+- Gaussian noise sigma 45: RED 44 (sigma 25: AMBER 49). CircleLidDetector GREEN.
+Safe but not Green on a full box: shine of radius 30 px or more on one top (AMBER 49, circle mostly the same), blur 10, a quarter-size box (AMBER 17).
+Held, 0 GREEN: a floor or dark hole at each of 50 positions; plain, small and grey disc, paper, three wires alone; holes under light .4/1.6, blur 6/10/15, noise 25, perspective .18, size .35, turn 225 (disc and floor); 4 corners, a column, a row, 5/15/30/50 holes; flaps with no loose lids; two boxes; empty box; empty belt; belt photos; a hole plus one loose lid (RED).
+Trained is better than the circle detector at: plain caps in holes, paper, blur, perspective, small boxes, a full box beside another.
+
+## src/capqc/main.py: PASS
+With lids.model pointing at a missing file, build() uses CircleLidDetector (test with OCR readers faked). Not run: the live app, the phone.
+
+Tests run once each: tests/verify -m "not phone" 48 passed, 2 failed (the known two); tests/antigravity 104 passed; tests/codex -m "not phone" 163 passed, 1 deselected. New tests/verify/test_trained_lids.py: 16 passed, 4 fail (the disc with wire at 3 positions, the 225 degree turn).
+Not tested: any other box or capacitor, real holes, caps, wires, flaps or glare, moving or differing frames (except noise), speed, a model with other weights.
 
 ## src/capqc/circle_lids.py: PASS, with open limits
 Earlier cap-with-rings and glare faults are fixed. Through LidCounter on box_full_50 in a 4K frame:
@@ -15,10 +33,6 @@ Open:
 ## src/capqc/session.py: PASS
 0 and 49 capacitors: RED "Only N of 50", one alarm when the open box arrives, verdict RED. 50 and 51: no alarm, GREEN. 49 then 1 more: GREEN, no second alarm. Two boxes: counts do not carry over. Video stop: stays RED, verdict says it stopped.
 Open, known: a closed box never shown open takes the count before it. Such a box with too few capacitors gets no alarm and no "Only N" (AMBER "Box was not counted").
-
-## src/capqc/main.py: PASS
-The earlier banner fault (RED capacitor followed by a GREEN one) is fixed in the code read; the banner is RED while the run has a RED.
-Observation: the same box out of view for 4 frames or more (settle_frames) and back sounds the alarm again; gaps of 1 and 3 frames do not.
 
 ## src/capqc/scene.py: PASS, with open limits
 Uniform grey and dim brown surfaces are EMPTY now (tests pass). Sample boxes OPEN_BOX and belts CAPACITOR at 0.5-0.7; blue belt EMPTY under uneven light 0.3-2.0; white box down to 0.45 light (box and belt dimmed together) CLOSED_BOX; white box filling all but 20 px CLOSED_BOX.
