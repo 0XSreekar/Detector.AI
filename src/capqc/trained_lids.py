@@ -39,8 +39,9 @@ class TrainedLids:
             return found
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         marks = [_mark(gray, *d[1:4]) for d in lids]
-        # A real top has sockets or wires on it. White wires show less, but all tops in one box are the same type.
-        limit = max(.53, 1.4 * float(np.median(marks)))
+        # A real top has sockets or wires on it. The model learned that itself (26 Dec: 0 of 40 plain discs and shines
+        # taken for a top), so this only stops a surface without any mark. A stricter limit dropped tops with blue wires.
+        limit = max(.85, 2.2 * float(np.median(marks)))
         found = [d for d in found if d[0] != "lid"] + [d for d, mark in zip(lids, marks) if mark < limit]
         # Where one sees a top and the other a hole, neither counts. The place is then hidden, which is Amber.
         circles = self._circles.detect(image)
