@@ -43,6 +43,21 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 - The check for shine still works in a full box. With white wires it can drop real tops there. That gives Amber or Red, not a wrong Green.
 - On sample photos the auto zoom gave no wrong rating. The hand photo of 2.00 was never read.
 
+## Moving belt, simulated 25 Dec 2026
+Real photos moved over a dark belt through the whole app, at the size seen from about 30 cm, 3 capacitors and the sticker side in each run. Not measured on a real belt. The light sets the blur.
+
+| Speed | Strong light (1/500 s) | Room light (1/100 s) |
+|---|---|---|
+| 3 cm/s | 3 of 3 capacitors, sticker read | 3 of 3, sticker read |
+| 5 cm/s | 3 of 3, sticker read | two runs: 2 of 3 with one Amber, and 3 of 3. Sticker read |
+| 10 cm/s | 3 of 3, sticker read | 0 of 3, all Amber, sticker read |
+| 20 cm/s | 3 of 3, **sticker not read** | 0 of 3, **sticker not read** |
+
+- No wrong value, and each capacitor was counted once.
+- With white floor tiles beside the cloth the app says "Item is not fully in view" and reads nothing. The belt or cloth must fill the picture.
+- From about 55 cm (as on 25 Dec) a moving capacitor is only read without blur. On the patterned cloth it was not seen at all at that size.
+- The small side of the box with the sticker was taken for a capacitor, because a closed box had to cover 20% of the picture. Now a white side of 3% or more with the purple and red box print is a box too: right for the one sticker photo at the sizes of 30, 40 and 55 cm and at 60 to 120% light. No sample photo of a capacitor is taken for a box.
+
 ## What does not work yet
 - When a capacitor is missing, the Red number can be wrong by one or more, because hidden tops are not counted.
 - Many wires over the tops, or a flap: Amber, "Move the wires".
@@ -61,7 +76,8 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 ## Tests run and their results
 | Suite | Result |
 |---|---|
-| `tests/integration` and `tests/antigravity/test_web.py` | 167 passed |
+| `tests/integration` | 169 passed |
+| `tests/antigravity/test_web.py` | 7 passed |
 | `tests/antigravity` | 104 passed |
 | `tests/codex -m "not phone"` | 163 passed (7 of them new), 1 phone test not run |
 | `tests/verify -m "not phone"` | 48 passed, 2 failed (known ways 1 and 5) |

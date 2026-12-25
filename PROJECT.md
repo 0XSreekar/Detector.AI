@@ -19,6 +19,7 @@ One app and one phone camera, live. It reads each capacitor on the belt, counts 
 Fixed facts:
 
 - One phone above the belt. **No second camera.**
+- The belt never stops for reading: capacitors and stickers are read while they move. Only the count needs the open box to stand still (BOSS, 25 Dec).
 - Capacitors move one after another with the print facing up. They can be anywhere in the picture and at any angle.
 - The box sticker faces up.
 - One box holds one type, 50 capacitors, one layer, 10 rows of 5. The next box may be another type.

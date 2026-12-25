@@ -12,9 +12,18 @@ from capqc.contracts import Scene
 _BROWN_LOW, _BROWN_HIGH = (5, 50, 70), (25, 170, 255)
 _BROWN_SHARE_OPEN = 0.20  # full open box 0.45, sticker side of the box 0.10
 _CAPACITOR_MIN_AREA = 0.002
+# The side with the sticker is small, but it has purple and red print: 2.5% and more of it, a capacitor 0.2% at most.
+_SIDE_MIN_AREA, _PRINT_SHARE = 0.03, 0.01
+_PRINT_LOW, _PRINT_HIGH = (120, 45, 30), (179, 255, 255)
 _MAX_GAIN = 2.0
 _ITEM_CONTRAST = 2.2  # brightest to darkest part: 2.7 and more in our photos, up to 1.6 on an empty surface
 _EDGE_SHARE = 0.02  # share of the picture border a closed box may touch
+
+
+def _has_box_print(region: np.ndarray, hsv: np.ndarray) -> bool:
+    face = np.zeros(region.shape, np.uint8)
+    cv2.fillConvexPoly(face, cv2.convexHull(cv2.findNonZero(region.astype(np.uint8))), 1)
+    return cv2.inRange(hsv, _PRINT_LOW, _PRINT_HIGH)[face > 0].mean() / 255 >= _PRINT_SHARE
 
 
 class SceneDetector:
@@ -65,12 +74,10 @@ class SceneDetector:
         border = np.concatenate([region[0], region[-1], region[:, 0], region[:, -1]])
         cut_off = border.mean() > _EDGE_SHARE
 
-        if area >= self._cfg["box_min_area"]:
-            n_brown = np.count_nonzero(brown[region])
-            n_white = np.count_nonzero(white[region])
-            if n_brown / max(1, n_brown + n_white) >= _BROWN_SHARE_OPEN:
-                return Scene.OPEN_BOX
-            return None if cut_off else Scene.CLOSED_BOX
+        n_brown, n_white = np.count_nonzero(brown[region]), np.count_nonzero(white[region])
+        opened = n_brown / max(1, n_brown + n_white) >= _BROWN_SHARE_OPEN
+        if area >= self._cfg["box_min_area"] or not opened and area >= _SIDE_MIN_AREA and _has_box_print(region, hsv):
+            return Scene.OPEN_BOX if opened else None if cut_off else Scene.CLOSED_BOX
         if area >= self._cfg["box_min_area"] / 2 and cut_off:
             return None  # a box moving in or out, or an arm
         # a capacitor is white; a brown blob alone is not one

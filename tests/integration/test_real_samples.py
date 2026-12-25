@@ -11,10 +11,11 @@ from test_scene import BROWN, belt, box  # noqa: E402
 
 from capqc.capacitor_reader import CapacitorReader  # noqa: E402
 from capqc.config import ROOT, load_config  # noqa: E402
-from capqc.contracts import AppState, Frame  # noqa: E402
+from capqc.contracts import AppState, Frame, Scene  # noqa: E402
 from capqc.circle_lids import CircleLidDetector  # noqa: E402
 from capqc.lid_counter import LidCounter  # noqa: E402
 from capqc.main import Pipeline  # noqa: E402
+from capqc.scene import SceneDetector  # noqa: E402
 from capqc.ocr_engine import BackupReader, PrimaryReader  # noqa: E402
 from capqc.sticker_reader import StickerReader  # noqa: E402
 
@@ -145,3 +146,13 @@ def test_real_full_box_without_a_trained_model(readers, gone, passes):
         assert counted["count"] == 50 and verdict["status"] == "GREEN", verdict["reasons"]
     else:
         assert verdict["status"] != "GREEN"
+
+
+@pytest.mark.parametrize("width", [1325, 1040, 790])  # the 141 mm wide side, seen from about 30, 40 and 55 cm
+@pytest.mark.parametrize("light", [0.6, 1.0, 1.2])
+def test_small_sticker_side_is_a_box_and_not_a_capacitor(width, light):
+    face = photo("sticker_2.50_qty50.jpg")[380:1140, 700:2080]
+    face = cv2.resize(face, None, fx=width / 1380, fy=width / 1380, interpolation=cv2.INTER_AREA)
+    image = cv2.resize(belt(), (3840, 2160))
+    image[600:600 + face.shape[0], 1000:1000 + width] = face
+    assert SceneDetector(load_config()).look(cv2.convertScaleAbs(image, alpha=light)) is Scene.CLOSED_BOX
