@@ -17,7 +17,7 @@ from capqc.contracts import ParsedCapacitor, TextLine, TextReader
 from capqc.rating_parser import parse_capacitor
 
 log = logging.getLogger(__name__)
-_TILE, _STEP = 1280, 1100  # small print is lost if the whole 4K picture is searched at once
+_TILE, _STEP = 1280, 900   # small print is lost if the whole 4K picture is searched at once. They overlap by one capacitor
 _SIDE = 960                # the zoomed picture
 _TRIES = 4
 _AGREE = 3                 # the same rating this many times in a row

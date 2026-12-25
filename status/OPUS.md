@@ -23,6 +23,19 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 | Sticker reading | The one real sticker photo, two sizes, four directions |
 | Joined app | A 4K video made from the photos, about 30 frames a second, with real counting |
 
+## Phone test, 25 Dec 2026 (Galaxy S25 FE, Android 17, 3840x2160, 1x)
+- Zoom, Adjust and Start work.
+- Auto zoom in Adjust: one 2.00 MFD capacitor lying on a box was read live as 2.00 MFD, 440 VAC. First reading about 9 s after the start of the app, then about 0.5 s a look.
+- Sample counter (`demo_count.py --sample 5`): 5 of 5, all on real tops.
+- Live count in Adjust, 4 standing and 1 lying: 4 in 22 of 22 looks over 12 s, all on real tops.
+- **Fault:** in another view with 4 standing and 1 lying it said 5. The fifth circle was on the printed side of a leaning capacitor. So the count is only sure for capacitors that stand upright.
+- A capacitor lying inside the open box was not read: the phone focused on the tripod arm in the middle of the picture, so the print was blurred. No rating was shown, which is right. Keep the tripod out of the middle.
+- About 27 pictures a second with reading only. With the live count on it was 5 to 16; the video no longer waits for the count and now runs at about 18.
+- After Start checking only 2 or 3 of the same 4 standing tops were marked. Cause: the check for shine dropped clean tops with white wires. Fixed for boxes with fewer than 25 tops: a top counts when the trained model and the OpenCV counter both see it. The lying capacitor is now found too (`lying.py`, made by GPT-6.3 Astra).
+- After the fix, on 3 real 4K phone pictures of 4 standing and 1 lying: 5 of 5 in both modes. Not yet seen live. On one older, smaller picture (video size, enlarged) 1 of the 4 standing was missed.
+- The check for shine still works in a full box. With white wires it can drop real tops there. That gives Amber or Red, not a wrong Green.
+- On sample photos the auto zoom gave no wrong rating. The hand photo of 2.00 was never read.
+
 ## What does not work yet
 - When a capacitor is missing, the Red number can be wrong by one or more, because hidden tops are not counted.
 - Many wires over the tops, or a flap: Amber, "Move the wires".
@@ -62,9 +75,8 @@ Edited copies of the two training photos, so these numbers are better than real 
 Whole app with the trained model, on made videos: full box Green 50/50, one missing Red 49, about 30 pictures a second.
 
 ## Not tested
-- Phone, 25 Dec, Galaxy S25 FE, Android 17: connected, 3840x2160, about 30 fps, zoom and Adjust/Start work. One open box with 5 loose capacitors at 1x: 4 counted, the fifth was half under the flap. Expected 50, so Red is right. Not tested on the phone: reading a rating, a sticker, a full box, a Green.
-- At that height a capacitor would be about 250 pixels long (from the lid size), the smallest the reader accepts. At 1x the phone must come down to about 28 cm above the lids.
-- Sonnet has not checked Adjust.
+- On the phone: reading and counting after **Start checking**, a sticker, a full box of 50, a Green box, a belt.
+- Sonnet has not checked Adjust, the auto zoom (`close_up.py`) or the live count.
 - A real belt, real moving capacitors, real light, worn prints, a real photo of touching capacitors.
 - A real box with a capacitor missing. All holes were painted into the photo. Only two real photos of open boxes exist.
 - The trained model on a real box that was not in its training. The model that had never seen the full-box photo counted 50 of 50 in it, but was unsure about holes.

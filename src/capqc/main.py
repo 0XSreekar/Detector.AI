@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from capqc.config import load_config
 from capqc.contracts import AppState, CapacitorRead, Frame, ModelMissing, Overlay, Scene, SourceError, Status
+from capqc.loose_count import LooseCounter, words
 from capqc.scene import SceneDetector
 from capqc.session import BoxSession
 
@@ -78,22 +79,26 @@ class Camera:
     MIN_ZOOM, MAX_ZOOM = 1.0, 5.0
 
     def __init__(self, zoom: float) -> None:
-        self.adjusting, self.zoom = True, float(zoom)
+        self.adjusting, self.detecting, self.zoom = True, True, float(zoom)
 
-    def set(self, adjusting: Optional[bool] = None, zoom: Optional[float] = None) -> dict:
+    def set(self, adjusting: Optional[bool] = None, zoom: Optional[float] = None,
+            detecting: Optional[bool] = None) -> dict:
         if zoom is not None:
             self.zoom = round(min(max(zoom, self.MIN_ZOOM), self.MAX_ZOOM), 1)
         if adjusting is not None:
             self.adjusting = adjusting
+        if detecting is not None:
+            self.detecting = detecting
         return self.snapshot()
 
     def snapshot(self) -> dict:
-        return {"adjusting": self.adjusting, "zoom": self.zoom,
+        return {"adjusting": self.adjusting, "detecting": self.detecting, "zoom": self.zoom,
                 "min_zoom": self.MIN_ZOOM, "max_zoom": self.MAX_ZOOM}
 
 
 class CameraChange(BaseModel):
     adjusting: Optional[bool] = None
+    detecting: Optional[bool] = None
     zoom: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
@@ -104,17 +109,19 @@ def add_camera_routes(app, camera: Camera) -> None:
 
     @app.post("/camera")
     async def set_camera(change: CameraChange) -> dict:
-        return camera.set(change.adjusting, change.zoom)
+        return camera.set(change.adjusting, change.zoom, change.detecting)
 
 
 class Pipeline:
     """One frame in, the shared state updated. The readers are passed in, so tests can replace them."""
 
     def __init__(self, cfg: dict, state: AppState, capacitors, counter, stickers,
-                 alarm=sound_alarm, close_up=None) -> None:
+                 alarm=sound_alarm, close_up=None, loose=None) -> None:
         self._cfg, self._state = cfg, state
         self._capacitors, self._counter, self._stickers = capacitors, counter, stickers
-        self._alarm, self._close_up = alarm, close_up
+        self._alarm, self._close_up, self._loose = alarm, close_up, loose
+        self._marks, self._smooth = ([], None, ""), False
+        self._loose_seen, self._loose_time = None, 0.0
         self._scenes = SceneDetector(cfg)
         self.session = BoxSession(cfg)
         self._scene = Scene.EMPTY
@@ -181,7 +188,11 @@ class Pipeline:
     def preview(self, frame: Frame) -> None:
         """Adjusting the camera: the picture, and the print of a capacitor that is held or laid anywhere."""
         read, picture = self._close_up.show(frame.image) if self._close_up else (None, None)
-        message, shown = "Adjust the camera, then press Start checking", None
+        message, shown, overlays = "Adjust the camera, then press Start checking", None, []
+        seen = self._count_loose(frame)
+        if seen:
+            message = f"Capacitors in view: {words(seen)}. This is a test. Press Start checking for the real check"
+            overlays = self._loose_marks(seen)
         if read:
             text = ", ".join(filter(None, [f"{read.rating} {read.unit}", read.voltage]))
             message = f"Read: {text}. This is a test. Press Start checking for the real check"
@@ -189,7 +200,23 @@ class Pipeline:
             shown = CapacitorRead(0, Status.NONE, read.rating, read.confidence, 0, 0, "Test reading", (0, 0, 0, 0), read)
         self._state.update(scene=Scene.EMPTY, status=Status.NONE, count=None, label=None, verdict=None,
                            last_capacitor=shown, message=message)
-        self._publish(frame, [], picture, text if read else "Reading")
+        self._publish(frame, overlays, picture, text if read else "Reading")
+
+    def stopped(self, frame: Frame) -> None:
+        """Detection is switched off on the page: the picture only."""
+        self._state.update(scene=Scene.EMPTY, status=Status.NONE, count=None, label=None, verdict=None,
+                           last_capacitor=None, message="Detection is off. Press Start detecting")
+        self._loose_seen = None
+        self._publish(frame, [])
+
+    def _count_loose(self, frame: Frame):
+        """(standing, lying) in a box that is far from full, or None. For looking only, never a result."""
+        if self._loose and time.monotonic() - self._loose_time > .2:  # more often would slow the video
+            self._loose_seen, self._loose_time = self._loose.update(frame.image), time.monotonic()
+        return self._loose_seen if self._loose_seen and sum(self._loose_seen) else None
+
+    def _loose_marks(self, seen) -> list:
+        return [*self._loose.overlays(), Overlay("text", ((60, 160),), Status.NONE, f"Capacitors: {words(seen)}")]
 
     def interrupted(self) -> None:
         """The video stopped and has started again."""
@@ -235,6 +262,12 @@ class Pipeline:
         if result is not None:
             self.session.add_count(result)
             kept, reds = self.session.count, self.session.capacitor_reds
+            seen = self._count_loose(frame) if kept.count < 25 else None  # too few for the pattern of a full box
+            if seen:
+                self._state.update(count=dataclasses.replace(kept, count=sum(seen)),
+                                   status=Status.RED if reds else kept.status,
+                                   message=". ".join([f"Capacitors in the box: {words(seen)}. A full box has 50", *reds]))
+                return self._loose_marks(seen)
             self._state.update(count=kept, status=Status.RED if reds else kept.status,
                                message=". ".join([*reds, kept.reason]))
         return self._counter.overlays()
@@ -259,6 +292,23 @@ class Pipeline:
         return self._stickers.overlays()
 
     def _publish(self, frame: Frame, overlays, inset: Optional[np.ndarray] = None, caption: str = "") -> None:
+        self._marks = overlays, inset, caption
+        if not self._smooth:
+            self.show(frame)
+
+    def show_all(self, video) -> None:
+        """Shows every new picture with the newest marks, so the video does not wait for the counting."""
+        self._smooth = True
+        try:
+            for frame in video.frames():
+                self.show(frame)
+        except SourceError:
+            pass  # the main loop gets the same error and reports it
+        finally:
+            self._smooth = False
+
+    def show(self, frame: Frame) -> None:
+        overlays, inset, caption = self._marks
         picture = draw(frame.image, overlays, self._cfg["web"]["video_width"])
         if inset is not None:
             add_inset(picture, inset, caption)
@@ -277,6 +327,7 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     from capqc.circle_lids import CircleLidDetector
     from capqc.close_up import CloseUp, CloseUpReader
     from capqc.lid_counter import LidCounter
+    from capqc.lying import find_lying
     from capqc.ocr_engine import BackupReader, PrimaryReader
     from capqc.sticker_reader import StickerReader
     from capqc.trained_lids import TrainedLids
@@ -287,15 +338,16 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     try:
         # Without a trained model the round white tops are found directly.
         trained = Path(cfg["lids"]["model"]).is_file()
-        counter = LidCounter(
-            cfg, TrainedLids(cfg) if trained else CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"]))
+        lids = TrainedLids(cfg) if trained else CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"])
+        counter = LidCounter(cfg, lids)
     except ModelMissing as error:
         log.warning("%s", error)
         counter = None
         state.update(error=str(error))
+    loose = LooseCounter(lids.loose, find_lying) if trained and counter else None
     return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup), counter, StickerReader(cfg, primary, backup),
                     # Its own reader: it runs beside the main loop.
-                    close_up=CloseUpReader(CloseUp(cfg, *[PrimaryReader(cfg["capacitor"]["reader"])] * 2)))
+                    close_up=CloseUpReader(CloseUp(cfg, *[PrimaryReader(cfg["capacitor"]["reader"])] * 2)), loose=loose)
 
 
 def run(cfg: dict, state: AppState, source: str, stop: threading.Event,
@@ -312,17 +364,24 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event,
                 cfg["capture"]["zoom"] = camera.zoom
             zoom = cfg["capture"]["zoom"]
             video = open_source(source, cfg)
+            shower = threading.Thread(target=pipeline.show_all, args=(video,), daemon=True)
             try:
                 if started:
                     pipeline.interrupted()
                 else:
                     state.update(message="Ready")
+                if camera:
+                    shower.start()
                 for frame in video.frames():
                     if stop.is_set():
                         return
                     state.update(error=model_error)
                     if camera and camera.zoom != zoom:
                         break
+                    if camera and not camera.detecting:
+                        pipeline.stopped(frame)
+                        adjusted = True
+                        continue
                     if camera and camera.adjusting:
                         pipeline.preview(frame)
                         adjusted = True
@@ -334,6 +393,8 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event,
                     pipeline.step(frame)
             finally:
                 video.close()
+                if shower.ident:
+                    shower.join(timeout=5)
             if camera and camera.zoom != zoom:
                 continue
             if source != "phone":

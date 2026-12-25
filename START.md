@@ -77,7 +77,7 @@ PYTHONPATH=src ../qc-venv/bin/python -m capqc.main --source phone
 
 Then open http://127.0.0.1:8000 in the browser. A video file works in place of `phone`. `Ctrl+C` stops the app.
 
-The app opens in **Adjust**: the picture only, nothing is checked and no alarm sounds. Move the phone, set the zoom (1x at the start), then press **Start checking**. **Adjust camera** brings you back. If capacitors were already read, that box can no longer be Green. A zoom set on the page is forgotten when the app stops; the lasting one is `capture.zoom` in `config/config.yaml`.
+The app opens in **Adjust**: nothing is checked and no alarm sounds. Lay one capacitor with its print up: the app finds it, zooms in and shows its rating and volts. With a few capacitors in an open box it counts the standing and the lying ones. **Stop detecting** switches all reading and counting off and leaves the picture. Move the phone, set the zoom (1x at the start), then press **Start checking**. **Adjust camera** brings you back. If capacitors were already read, that box can no longer be Green. A zoom set on the page is forgotten when the app stops; the lasting one is `capture.zoom` in `config/config.yaml`.
 
 **Put a dark cloth under everything.** On a brown table or floor the app can take the table for an open box.
 

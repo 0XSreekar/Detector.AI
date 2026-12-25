@@ -72,8 +72,10 @@ The full real sticker: `2.50 MFD`, `±5%, 440V, 50 Hz`, `PPW 440V`, `CAN SIZE : 
 | `GET /` | The operator screen |
 | `GET /video` | Live video as MJPEG with the overlays |
 | `GET /state` | JSON from `AppState.snapshot()` |
-| `GET /camera` | `{"adjusting", "zoom", "min_zoom", "max_zoom"}`. Phone only, else 404. Lives in `main.py` |
-| `POST /camera` | JSON with `adjusting` and/or `zoom`. A new zoom restarts the phone video |
+| `GET /camera` | `{"adjusting", "detecting", "zoom", "min_zoom", "max_zoom"}`. Phone only, else 404. Lives in `main.py` |
+| `POST /camera` | JSON with `adjusting`, `detecting` and/or `zoom`. A new zoom restarts the phone video. `detecting` false: picture only, nothing is read or counted |
+
+While adjusting, `last_capacitor` is a test reading (`status` NONE, `reason` "Test reading") from `close_up.py` (Opus): it finds the print anywhere in the 4K picture, zooms in and shows it after 3 equal readings. With fewer than 25 tops, `loose_count.py` (Opus) counts standing tops and lying capacitors (`lying.py`, Codex: `find_lying(image, tops)`), while adjusting and while checking. Both are for looking only: they never reach a box result.
 | `GET /log` | JSON list of finished boxes, newest first |
 
 ## Full code: `src/capqc/contracts.py`

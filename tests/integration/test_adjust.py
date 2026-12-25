@@ -14,7 +14,8 @@ from test_scene import BROWN, WHITE, belt, box
 from capqc import capture, main
 from capqc.close_up import CloseUp, CloseUpReader, _volts
 from capqc.config import load_config
-from capqc.contracts import AppState, Frame, ParsedCapacitor, TextLine
+from capqc.contracts import AppState, Frame, ParsedCapacitor, Status, TextLine
+from capqc.loose_count import LooseCounter
 from capqc.ocr_engine import PrimaryReader
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples"
@@ -79,14 +80,30 @@ def test_zoom_change_opens_the_camera_again(monkeypatch):
     monkeypatch.setattr(main, "build", lambda cfg, state: Pipe())
     main.run(load_config(), AppState(), "phone", stop, camera)
     assert zooms == [1.0, 2.0]
+    assert seen.count("show_all") == 2  # one for each video
+    seen = [name for name in seen if name != "show_all"]
     assert seen == ["preview"] * 4 + ["adjusted"] + ["step"] * 3
+
+
+def test_video_does_not_wait_for_the_counting():
+    line, shown = Line(), []
+    line.pipe._state.set_frame = shown.append
+
+    class Video:
+        def frames(self):
+            for index in range(3):
+                line.pipe._publish(Frame(box(BROWN), index, 0.0), [])  # the slow loop only leaves its marks
+                yield Frame(box(BROWN), index, 0.0)
+
+    line.pipe.show_all(Video())
+    assert len(shown) == 3 and not line.pipe._smooth
 
 
 def test_camera_page_calls():
     app, camera = FastAPI(), main.Camera(1.0)
     main.add_camera_routes(app, camera)
     web = TestClient(app)
-    assert web.get("/camera").json() == {"adjusting": True, "zoom": 1.0, "min_zoom": 1.0, "max_zoom": 5.0}
+    assert web.get("/camera").json() == {"adjusting": True, "detecting": True, "zoom": 1.0, "min_zoom": 1.0, "max_zoom": 5.0}
     assert web.post("/camera", json={"zoom": 1.5}).json()["zoom"] == 1.5
     assert web.post("/camera", json={"zoom": 99}).json()["zoom"] == 5.0
     assert web.post("/camera", json={"adjusting": False}).json()["adjusting"] is False
@@ -126,6 +143,43 @@ def test_test_reading_is_shown_and_is_never_green():
     assert (state["status"], state["last_capacitor"]["status"], line.pipe.session.capacitors_read) == ("NONE", "NONE", 0)
     line.pipe.adjusted()
     assert line.state.snapshot()["last_capacitor"] is None
+
+
+def test_loose_counter_needs_four_equal_pictures():
+    tops = [(100, 100, 40), (300, 100, 40)]
+    counter = LooseCounter(lambda image: tops, lambda image, tops: [(200, 300, 160, 80, 0)])
+    assert [counter.update(None) for _ in range(4)] == [None, None, None, (2, 1)]
+    assert [o.kind for o in counter.overlays()] == ["circle", "circle", "polygon"]
+    assert set(counter.overlays()[2].points) == {(120, 260), (280, 260), (120, 340), (280, 340)}
+
+
+class Loose:
+    def update(self, image):
+        return 4, 1
+
+    def overlays(self):
+        return []
+
+
+def test_few_capacitors_are_counted_and_are_never_a_good_result():
+    line = Line()
+    line.pipe._loose = Loose()
+    line.pipe.preview(Frame(box(BROWN), 0, 0.0))
+    state = line.state.snapshot()
+    assert "in view: 5 (4 standing, 1 lying)" in state["message"]
+    assert state["status"] == "NONE" and state["count"] is None
+    line.pipe.stopped(Frame(box(BROWN), 0, 0.0))
+    assert "Detection is off" in line.state.snapshot()["message"]
+
+
+def test_few_capacitors_in_the_real_check():
+    line = Line()
+    line.pipe._loose = Loose()
+    line.lids.queue = [count(3, Status.AMBER, "Too few points")] * 9
+    line.show(box(BROWN), 9)
+    state = line.state.snapshot()
+    assert "in the box: 5 (4 standing, 1 lying)" in state["message"] and state["count"]["count"] == 5
+    assert state["status"] in ("AMBER", "RED") and line.pipe.session.count.count == 3
 
 
 @pytest.mark.parametrize("texts,volts", [
