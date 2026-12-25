@@ -1,6 +1,6 @@
 # Samples
 
-Photos taken by hand. None is from a moving belt or from the final camera position. Use them for tests, not for training.
+Photos taken by hand. None is from a moving belt or from the final camera position. The counting model was trained on edited copies of `box_full_50.jpg` and `box_open_5.jpg`, so a good count on these two proves little. The belt, sticker and closed-box photos were used as pictures without lids.
 
 | File | True value |
 |---|---|

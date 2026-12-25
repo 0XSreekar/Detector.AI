@@ -38,7 +38,7 @@ All three use frames from the same phone.
 - `from capqc.config import load_config`. `cfg = load_config()` is a plain nested dict, for example `cfg["lids"]["agree"]`. Every `cfg` argument on this page is this whole dict. `cfg["lids"]["model"]` is an absolute path.
 - `LidCounter(cfg, detector=None, sample=None)`. `sample=5` is sample mode: count lids without the grid and compare with 5.
 - A detector is any object with `names`, the set of class names it knows, and `detect(image)`, which returns a list of `(name, x, y, r, confidence)` in pixels of the frame. `name` is `"lid"` or `"empty_slot"`. Tests pass in a fake one.
-- The app passes `CircleLidDetector` when `models/lids.pt` is not there.
+- The app passes `TrainedLids` (`trained_lids.py`, Opus) when `models/lids.pt` is there, else `CircleLidDetector`. `TrainedLids` drops a top without a dark mark: that is shine or a plain cap in a hole.
 - With no detector and no model file, `LidCounter(...)` raises `ModelMissing` when it is created.
 
 ## `parse_capacitor(lines) -> ParsedCapacitor`
@@ -348,7 +348,7 @@ capacitor:
 
 lids:
   model: "models/lids.pt"
-  image_size: 1280
+  image_size: 960
   min_confidence: 0.40
   frames: 5
   agree: 4

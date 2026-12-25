@@ -37,7 +37,7 @@ capacitor:
 
 lids:
   model: "models/lids.pt"
-  image_size: 1280
+  image_size: 960
   min_confidence: 0.40
   frames: 5
   agree: 4

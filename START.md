@@ -45,7 +45,7 @@ Fix the phone there and do not move it again. Training videos and live use must 
 
 ## Step 4: record, label, train (not needed now)
 
-The app counts without a trained model: it looks for the round white tops and the 10 x 5 pattern. Do this step only if the live count is too often Amber. A trained `models/lids.pt` is used by itself when it is there.
+The app uses the trained model `models/lids.pt`. It is not in Git: copy it by AirDrop to another Mac. Without it the app looks for the round white tops and the 10 x 5 pattern. Record and train again only if the live count is too often Amber.
 
 Follow `DATA.md`, part 1. Both people label, Mac 2 trains.
 

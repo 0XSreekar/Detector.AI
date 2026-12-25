@@ -79,7 +79,7 @@ All capacitors read since the last finished box belong to the next box. A differ
 | Find a capacitor | OpenCV, white body on a dark belt | YOLO26n-OBB |
 | Read the rating | PP-OCRv6 through RapidOCR, fixed-spot method in `tasks/CODEX.md` | Same |
 | Backup reader | SVTRv2 through OpenOCR, ready-made weights | Trained on our faded prints |
-| Find lids and empty slots | OpenCV, round white tops in the 10 x 5 pattern, no training (no videos were available) | YOLO26s trained on our own videos |
+| Find lids and empty slots | YOLO26s trained on drawn boxes and edited copies of our 2 open-box photos | OpenCV, round white tops in the 10 x 5 pattern, used when `models/lids.pt` is missing |
 | Decide the count | Match lids to the 10 x 5 slots | Same |
 | Read the sticker | PP-OCRv6 on the closed box, all four directions | Same |
 
@@ -100,7 +100,7 @@ YOLO26 is AGPL-3.0. It is free, but if this app is given to others its code must
 2. The 10 x 5 grid is fitted to the box in view, because real rows are not perfectly straight.
 3. A slot is empty only when the hole is **seen**. No lid and no hole means hidden, which is Amber.
 4. An upside-down capacitor still counts.
-5. No trained model is needed. What is not clearly a top or a hole is hidden, which is Amber. The app never invents a count.
+5. Without `models/lids.pt` the OpenCV counter is used. What is not clearly a top or a hole is hidden, which is Amber. The app never invents a count.
 
 ## 8. Goals
 

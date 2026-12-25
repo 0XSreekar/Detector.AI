@@ -204,6 +204,7 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     from capqc.lid_counter import LidCounter
     from capqc.ocr_engine import BackupReader, PrimaryReader
     from capqc.sticker_reader import StickerReader
+    from capqc.trained_lids import TrainedLids
 
     primary, backup = PrimaryReader(cfg["capacitor"]["reader"]), BackupReader()
     # The backup loads on its first read. Done here, or the first unclear capacitor stops the app for 1 to 2 s.
@@ -211,7 +212,8 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     try:
         # Without a trained model the round white tops are found directly.
         trained = Path(cfg["lids"]["model"]).is_file()
-        counter = LidCounter(cfg, None if trained else CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"]))
+        counter = LidCounter(
+            cfg, TrainedLids(cfg) if trained else CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"]))
     except ModelMissing as error:
         log.warning("%s", error)
         counter = None
