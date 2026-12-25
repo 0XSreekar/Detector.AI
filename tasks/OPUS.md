@@ -29,7 +29,7 @@
 2. A different rating in the same run makes the run Red: "Wrong type".
 3. An Amber capacitor does not set or change the type. The box can then not be better than Amber.
 4. The verdict comes when the count and the sticker are both in. Any Red gives Red, all Green gives Green, otherwise Amber.
-5. No capacitor read before the box: Amber, "No capacitor was scanned".
+5. Fewer than 50 capacitors read before the box: Red, "Only 49 of 50 capacitors were read", with a sound when the open box arrives. Chosen by BOSS. An unclear capacitor counts as read here, because rule 3 already makes it Amber.
 6. **No sticker: Red.**
 7. After the verdict the next capacitor starts a new run.
 

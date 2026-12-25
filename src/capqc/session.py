@@ -26,11 +26,13 @@ class BoxSession:
         self._capacitor_reds: List[str] = []
         self._capacitor_ambers = 0
         self._interrupted = False
+        self._run_closed = False
         self._count: Optional[CountResult] = None
 
     def add_capacitor(self, read: CapacitorRead) -> Tuple[Status, str]:
         """Returns the result of this capacitor judged against the run."""
         self._count = None
+        self._run_closed = False
         self.capacitors_read += 1
         if read.status is Status.GREEN and read.rating:
             if self.run_rating is None:
@@ -52,6 +54,11 @@ class BoxSession:
         if self._count is None or result.status is not Status.AMBER:
             self._count = result
 
+    def box_arrived(self) -> bool:
+        """The box is here, so no more capacitors come. True if fewer passed than fit in the box."""
+        self._run_closed = True
+        return self.capacitors_read < self._quantity
+
     def interrupt(self) -> None:
         """The video stopped: items may have passed unseen, so this box cannot be Green."""
         self._count = None
@@ -62,7 +69,10 @@ class BoxSession:
 
     @property
     def capacitor_reds(self) -> Tuple[str, ...]:
-        return tuple(self._capacitor_reds)
+        reds = list(self._capacitor_reds)
+        if self._run_closed and self.capacitors_read < self._quantity:
+            reds.append(f"Only {self.capacitors_read} of {self._quantity} capacitors were read")
+        return tuple(reds)
 
     @property
     def count(self) -> Optional[CountResult]:
@@ -72,9 +82,11 @@ class BoxSession:
         """Returns the verdict and starts the next run. None if the box was not counted yet."""
         if self._count is None:
             return None
-        reds = list(self._capacitor_reds)
+        self._run_closed = True
+        reds = list(self.capacitor_reds)
         ambers: List[str] = ["The video stopped during this box"] if self._interrupted else []
-        self._judge_capacitors(ambers)
+        if self._capacitor_ambers:
+            ambers.append(f"{self._capacitor_ambers} capacitor(s) not clear")
         self._judge_count(self._count, reds, ambers)
         self._judge_label(label, reds, ambers)
         status = Status.RED if reds else Status.AMBER if ambers else Status.GREEN
@@ -93,12 +105,6 @@ class BoxSession:
         )
         self._start_run()
         return verdict
-
-    def _judge_capacitors(self, ambers: List[str]) -> None:
-        if self.capacitors_read == 0:
-            ambers.append("No capacitor was scanned")
-        elif self._capacitor_ambers:
-            ambers.append(f"{self._capacitor_ambers} capacitor(s) not clear")
 
     def _judge_count(self, result: CountResult, reds: List[str], ambers: List[str]) -> None:
         if result.status is Status.RED:

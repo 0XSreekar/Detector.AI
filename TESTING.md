@@ -26,7 +26,7 @@ This shows that live counting works. It says nothing about 50.
 | Sticker with the wrong quantity | Red |
 | **No sticker** | **Red** |
 | One unclear capacitor, everything else right | Amber |
-| No capacitor scanned before the box | Amber |
+| Fewer than 50 capacitors read before the box | Red, with a sound when the open box arrives |
 | Two boxes in a row, different types | Two separate verdicts |
 
 ## Real belt (BOSS)

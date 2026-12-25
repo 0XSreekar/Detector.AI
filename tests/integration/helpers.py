@@ -19,3 +19,8 @@ def label(rating="2.50", quantity=50, status=Status.GREEN, found=True, reason="r
 
 
 NO_STICKER = label(None, None, Status.RED, False, "No sticker")
+
+
+def full(caps):
+    """The same run with good capacitors added up to the 50 that belong to a box."""
+    return list(caps) + [caps[0] if caps[0].rating else cap()] * (50 - len(caps))

@@ -1,5 +1,5 @@
 import pytest
-from helpers import NO_STICKER, cap, count, label
+from helpers import NO_STICKER, cap, count, full, label
 
 from capqc.config import load_config
 from capqc.contracts import Status
@@ -11,7 +11,7 @@ UNCLEAR = cap(None, A, "Print unclear")
 
 def verdict(caps, counted, sticker):
     session = BoxSession(load_config())
-    for read in caps:
+    for read in full(caps):
         session.add_capacitor(read)
     session.add_count(counted)
     return session.add_label(sticker)
@@ -32,7 +32,6 @@ def verdict(caps, counted, sticker):
     ("sticker unsure", [cap()], count(), label(None, None, A, reason="Frames disagree"), A, "disagree"),
     ("one unclear capacitor", [cap(), UNCLEAR, cap()], count(), label(), A, "not clear"),
     ("only unclear capacitors", [UNCLEAR], count(), label(), A, "not clear"),
-    ("no capacitor", [], count(), label(), A, "No capacitor was scanned"),
     ("red beats amber", [UNCLEAR], count(49), label(), R, "Found 49"),
     # broken inputs must never end Green
     ("green count of 49", [cap()], count(49, G), label(), R, "Found 49"),
@@ -58,7 +57,8 @@ def test_two_boxes_of_different_types_are_separate():
     session = BoxSession(load_config())
     results = []
     for rating in ("2.50", "4.00"):
-        session.add_capacitor(cap(rating))
+        for read in full([cap(rating)]):
+            session.add_capacitor(read)
         session.add_count(count())
         results.append(session.add_label(label(rating)))
     assert [(v.box_id, v.status, v.rating) for v in results] == [(1, G, "2.50"), (2, G, "4.00")]
@@ -81,3 +81,16 @@ def test_unsure_count_does_not_replace_a_clear_one():
     assert session.count.count == 49
     session.add_count(count())  # the operator put the last one in
     assert session.count.status is G
+
+
+@pytest.mark.parametrize("passed,expected", [(0, R), (1, R), (49, R), (50, G), (51, G)])
+def test_fewer_than_50_capacitors_is_red(passed, expected):
+    session = BoxSession(load_config())
+    for _ in range(passed):
+        session.add_capacitor(cap())
+    assert session.capacitor_reds == ()  # more can still come
+    assert session.box_arrived() is (expected is R)
+    session.add_count(count())
+    result = session.add_label(label())
+    assert result.status is expected
+    assert (f"Only {passed} of 50 capacitors were read" in result.reasons) is (expected is R)

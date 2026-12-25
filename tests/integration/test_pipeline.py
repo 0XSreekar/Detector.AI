@@ -1,7 +1,7 @@
 """The joined app with fake readers: every case of the table in TESTING.md."""
 import cv2
 import pytest
-from helpers import NO_STICKER, cap, count, label
+from helpers import NO_STICKER, cap, count, full, label
 from test_scene import BROWN, WHITE, belt, box
 
 from capqc.config import load_config
@@ -31,8 +31,9 @@ class Line:
     def __init__(self, counter=True):
         self.caps, self.lids, self.sticker = Fake(), Fake(), Fake()
         self.state = AppState()
-        self.pipe = Pipeline(load_config(), self.state, self.caps, self.lids if counter else None, self.sticker)
-        self.index = 0
+        self.pipe = Pipeline(load_config(), self.state, self.caps, self.lids if counter else None, self.sticker,
+                             alarm=lambda: self.alarms.append(self.index))
+        self.index, self.alarms = 0, []
 
     def show(self, image, times=8):
         for _ in range(times):
@@ -40,8 +41,8 @@ class Line:
             self.index += 1
 
     def box(self, caps, counted, sticker):
-        self.caps.queue = [[c] for c in caps]
-        self.show(belt(), 8 + len(caps))
+        self.caps.queue = [full(caps)]
+        self.show(belt())
         self.lids.queue = [counted]
         self.show(box(BROWN))
         self.show(belt())
@@ -60,12 +61,11 @@ class Line:
     ([cap()], count(), label("2.50", 40), R),
     ([cap()], count(), NO_STICKER, R),
     ([cap(), cap(None, A, "Print unclear")], count(), label(), A),
-    ([], count(), label(), A),
 ])
 def test_table(caps, counted, sticker, expected):
     line = Line()
     assert line.box(caps, counted, sticker)["verdict"]["status"] == expected.value
-    assert len(line.state.log()) == 1
+    assert len(line.state.log()) == 1 and line.alarms == []
 
 
 def test_two_boxes_in_a_row():
@@ -133,7 +133,7 @@ def test_old_green_leaves_when_the_next_box_comes(image):
     line = Line()
     assert line.box([cap()], count(), label())["status"] == "GREEN"
     line.show(image)
-    assert line.state.snapshot()["status"] == "NONE" and line.state.snapshot()["verdict"] is None
+    assert line.state.snapshot()["status"] != "GREEN" and line.state.snapshot()["verdict"] is None
 
 
 def test_box_is_not_green_after_the_video_stopped():
@@ -165,3 +165,26 @@ def test_unread_sticker_does_not_stay_on_reading():
     line.show(belt())
     assert line.state.snapshot()["status"] == "AMBER"
     assert "not read" in line.state.snapshot()["message"]
+
+
+@pytest.mark.parametrize("passed", [0, 1, 49])
+def test_missing_capacitors_give_a_red_alert_with_one_sound(passed):
+    line = Line()
+    line.caps.queue = [[cap()] * passed]
+    line.show(belt())
+    assert line.alarms == []
+    line.lids.queue = [count()]
+    line.show(box(BROWN), 20)
+    shown = line.state.snapshot()
+    assert shown["status"] == "RED" and f"Only {passed} of 50" in shown["message"]
+    assert len(line.alarms) == 1
+    line.sticker.queue = [label()]
+    line.show(box(WHITE))
+    assert line.state.snapshot()["verdict"]["status"] == "RED" and len(line.alarms) == 1
+
+
+def test_alarm_without_a_counting_model():
+    line = Line(counter=False)
+    line.show(belt())
+    line.show(box(BROWN))
+    assert line.state.snapshot()["status"] == "RED" and len(line.alarms) == 1

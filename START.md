@@ -77,6 +77,8 @@ Then open http://127.0.0.1:8000 in the browser. A video file works in place of `
 
 Without `models/lids.pt`, or with a sample model that knows only `lid`, the app reads capacitors and stickers but does not count, so no box can pass.
 
+All 50 capacitors must pass the camera before the open box. With fewer, the screen turns Red and the Mac plays a warning sound three times. Keep the sound of the Mac on.
+
 Keep loose capacitors off the belt beside the box. Leave a gap between capacitors, because two that touch cannot be read.
 
 ## If something stops

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import subprocess
 import threading
 import time
 from typing import Iterable, Optional
@@ -29,6 +30,15 @@ _WAITING = {
     Scene.CLOSED_BOX: "Reading the sticker",
 }
 _RETRY_SECONDS = 3.0
+_ALARM = "for i in 1 2 3; do afplay /System/Library/Sounds/Sosumi.aiff; done"  # macOS
+
+
+def sound_alarm() -> None:
+    """Three warning sounds from this computer, without holding up the video."""
+    try:
+        subprocess.Popen(["/bin/sh", "-c", _ALARM], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        log.error("The alarm sound could not be played: %s", error)
 
 
 def draw(image: np.ndarray, overlays: Iterable[Overlay], width: int) -> np.ndarray:
@@ -51,9 +61,11 @@ def draw(image: np.ndarray, overlays: Iterable[Overlay], width: int) -> np.ndarr
 class Pipeline:
     """One frame in, the shared state updated. The readers are passed in, so tests can replace them."""
 
-    def __init__(self, cfg: dict, state: AppState, capacitors, counter, stickers) -> None:
+    def __init__(self, cfg: dict, state: AppState, capacitors, counter, stickers,
+                 alarm=sound_alarm) -> None:
         self._cfg, self._state = cfg, state
         self._capacitors, self._counter, self._stickers = capacitors, counter, stickers
+        self._alarm = alarm
         self._scenes = SceneDetector(cfg)
         self.session = BoxSession(cfg)
         self._scene = Scene.EMPTY
@@ -98,6 +110,8 @@ class Pipeline:
                 self.session.clear_count()
                 self._state.update(count=None)
                 self._belt_seen = False
+                if self.session.box_arrived():
+                    self._alarm()
         else:
             self._stickers.reset()
             self._label_done = False
@@ -140,13 +154,16 @@ class Pipeline:
 
     def _count_lids(self, frame: Frame):
         if self._counter is None:
-            self._state.update(status=Status.AMBER, message="Counting model not trained")
+            reds = self.session.capacitor_reds
+            self._state.update(status=Status.RED if reds else Status.AMBER,
+                               message=". ".join([*reds, "Counting model not trained"]))
             return []
         result = self._counter.update(frame)
         if result is not None:
             self.session.add_count(result)
-            kept = self.session.count
-            self._state.update(count=kept, status=kept.status, message=kept.reason)
+            kept, reds = self.session.count, self.session.capacitor_reds
+            self._state.update(count=kept, status=Status.RED if reds else kept.status,
+                               message=". ".join([*reds, kept.reason]))
         return self._counter.overlays()
 
     def _read_sticker(self, frame: Frame):
