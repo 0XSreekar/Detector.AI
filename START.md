@@ -62,7 +62,7 @@ pip install -r requirements.txt
 ## Step 5: show the counting sample
 
 ```bash
-python scripts/demo_count.py --sample 5 --source <a video or photo of the open box>
+python scripts/demo_count.py --sample 5 --source <a video of the open box>
 python scripts/demo_count.py --sample 5 --source phone
 ```
 
@@ -83,7 +83,9 @@ If the count is Amber, "Move the wires": bend the wires away from the tops and h
 
 All 50 capacitors must pass the camera before the open box. With fewer, the screen turns Red and the Mac plays a warning sound three times. Keep the sound of the Mac on.
 
-Keep loose capacitors off the belt beside the box. Leave a gap between capacitors, because two that touch cannot be read.
+Hold the closed box with the sticker up for about 4 seconds. Reading takes about 3.
+
+Avoid strong light spots on the open box. Keep loose capacitors off the belt beside the box. Leave a gap between capacitors, because two that touch cannot be read.
 
 ## If something stops
 
