@@ -251,6 +251,7 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event) -> None:
             state.update(error=str(error), status=Status.NONE)
             if source != "phone":
                 return
+            state.update(message="Waiting for the phone")
             stop.wait(_RETRY_SECONDS)
 
 
