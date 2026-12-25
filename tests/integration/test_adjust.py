@@ -126,17 +126,17 @@ def test_close_up_needs_three_equal_readings_and_forgets():
     assert reader.result == (None, None)
 
 
+class Close:
+    def show(self, image):
+        read = ParsedCapacitor(rating="2.00", unit="MFD", voltage="440 VAC", confidence=.97)
+        return read, np.zeros((960, 960, 3), np.uint8)
+
+    def reset(self):
+        pass
+
+
 def test_test_reading_is_shown_and_is_never_green():
     line = Line()
-    read = ParsedCapacitor(rating="2.00", unit="MFD", voltage="440 VAC", confidence=.97)
-
-    class Close:
-        def show(self, image):
-            return read, np.zeros((960, 960, 3), np.uint8)
-
-        def reset(self):
-            pass
-
     line.pipe._close_up = Close()
     line.pipe.preview(Frame(box(BROWN), 0, 0.0))
     state = line.state.snapshot()
@@ -146,12 +146,17 @@ def test_test_reading_is_shown_and_is_never_green():
     assert line.state.snapshot()["last_capacitor"] is None
 
 
-def test_loose_counter_needs_four_equal_pictures():
+def test_loose_counter_is_steady():
     tops = [(100, 100, 40), (300, 100, 40)]
-    counter = LooseCounter(lambda image: tops, lambda image, tops: [(200, 300, 160, 80, 0)])
-    assert [counter.update(None) for _ in range(4)] == [None, None, None, (2, 1)]
+    lying = [(200, 300, 160, 80, 0)]
+    counter = LooseCounter(lambda image: tops, lambda image, tops: lying)
+    assert [counter.update(None) for _ in range(7)] == [None] * 6 + [(2, 1)]
     assert [o.kind for o in counter.overlays()] == ["circle", "circle", "polygon"]
     assert set(counter.overlays()[2].points) == {(120, 260), (280, 260), (120, 340), (280, 340)}
+    lying.append((500, 300, 160, 80, 0))
+    assert [counter.update(None) for _ in range(3)] == [(2, 1)] * 3  # a short mistake is not shown
+    assert len(counter.overlays()) == 3
+    assert [counter.update(None) for _ in range(6)][-1] == (2, 2)  # a real change is
 
 
 class Loose:
@@ -181,6 +186,17 @@ def test_few_capacitors_in_the_real_check():
     state = line.state.snapshot()
     assert "in the box: 5 (4 standing, 1 lying)" in state["message"] and state["count"]["count"] == 5
     assert state["status"] in ("AMBER", "RED") and line.pipe.session.count.count == 3
+
+
+def test_label_is_shown_in_the_real_check_and_is_not_counted_as_read():
+    line = Line()
+    line.pipe._loose, line.pipe._close_up = Loose(), Close()
+    line.lids.queue = [count(3, Status.AMBER, "Too few points")] * 9
+    line.show(box(BROWN), 9)
+    state = line.state.snapshot()
+    assert "Label: 2.00 MFD, 440 VAC" in state["message"] and state["last_capacitor"]["rating"] == "2.00"
+    assert state["status"] != "GREEN" and state["last_capacitor"]["status"] == "NONE"
+    assert line.pipe.session.capacitors_read == 0
 
 
 @pytest.mark.parametrize("texts,volts", [

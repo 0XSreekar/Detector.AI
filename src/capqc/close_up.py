@@ -15,6 +15,7 @@ from typing import Iterator, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from capqc.lying import find_lying
 from capqc.contracts import ParsedCapacitor, TextLine, TextReader
 from capqc.rating_parser import parse_capacitor
 
@@ -24,7 +25,10 @@ _STEPS = 1100, 900      # a tile edge can cut a print, so each look uses the oth
 _SIDE = 960                # the zoomed picture
 _TRIES = 4
 _AGREE = 3                 # the same rating this many times in a row
-_REST = 1.0                # seconds without a search after a miss, because a search slows the video
+_REST = 1.0                # seconds without a look after a miss or an agreed reading, because looking slows the video
+_RATING = 1.05, -.25, 1.72, -.03   # left, top, right, bottom of "2.50 MFD", in widths of the word CAPACITORS
+_VOLTAGE = (1.70, -.32, 2.14, -.04), (1.74, -.26, 2.12, -.03)  # and of "440", two cuts that must agree
+_FULL = re.compile(r"[0-9]{1,2}\.[0-9]{2} ?MFD", re.IGNORECASE)
 _MISSES = 2                # then the old reading goes away
 # The print has "2.00 MFD 440" on one line and "VAC" under it.
 _VOLTS = re.compile(r"MFD\W*([0-9]{3})(?![0-9])|^([0-9]{3})$", re.IGNORECASE)
@@ -50,6 +54,17 @@ def _volts(lines: List[TextLine]) -> Optional[str]:
     return f"{found.pop()} VAC" if len(found) == 1 else None
 
 
+def _at(picture: np.ndarray, word: np.ndarray, zone: tuple) -> np.ndarray:
+    """A part of the print, by its place next to the word CAPACITORS. All types have the same layout."""
+    x0, y0, x1, y1 = zone
+    along, down = word[1] - word[0], (word[3] - word[0]) / np.linalg.norm(word[3] - word[0])
+    down = down * np.linalg.norm(along)
+    corners = np.float32([word[0] + x * along + y * down for x, y in ((x0, y0), (x1, y0), (x0, y1))])
+    width, height = round(250 * (x1 - x0)), round(250 * (y1 - y0))
+    turn = cv2.getAffineTransform(corners, np.float32([(0, 0), (width, 0), (0, height)]))
+    return cv2.warpAffine(picture, turn, (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
 def zoomed(image: np.ndarray, spot: Spot) -> np.ndarray:
     x, y, side, angle = spot
     turn = cv2.getRotationMatrix2D((x, y), angle, _SIDE / side)
@@ -71,7 +86,8 @@ class CloseUp:
             if found[0]:
                 return found
         self._last, best = None, None
-        for spot in self._search(image):
+        bodies = (body[:2] + body[2:3] + body[4:] for body in find_lying(image, []))
+        for spot in itertools.chain(bodies, self._search(image)):
             found = self._read(image, spot)
             if found[0]:
                 self._last = spot
@@ -100,6 +116,16 @@ class CloseUp:
             picture = zoomed(image, (*spot[:3], spot[3] + half))
             lines = self._reader.read(picture)
             read = parse_capacitor(lines)
+            if not read.rating:  # the reader often skips the big rating or drops its dot, so read that place alone
+                for word in (line for line in lines if line.text.upper() == "CAPACITORS"):
+                    parts = [_at(picture, word.polygon, zone) for zone in (_RATING, *_VOLTAGE)]
+                    rating, *volts = [self._reader.read_line(part) for part in parts]
+                    if rating and _FULL.fullmatch(rating.text):
+                        volts = {v.text if v and v.confidence >= .9 else "" for v in volts}
+                        volts = volts.pop() if len(volts) == 1 else ""
+                        near = parse_capacitor([*lines, rating])
+                        read = dataclasses.replace(near, voltage=f"{volts} VAC" if re.fullmatch("[0-9]{3}", volts)
+                                                   else None, confidence=rating.confidence)
             if read.rating in self._ratings and read.confidence >= self._least:
                 return dataclasses.replace(read, voltage=read.voltage or _volts(lines)), picture
         return None, picture
@@ -129,7 +155,7 @@ class CloseUpReader:
         try:
             read, picture = self._close_up.look(image)
             self.add(read, picture)
-            if read is None:
+            if read is None or self.result[0]:  # nothing there, or already read: look again a little later
                 self._next = time.monotonic() + _REST
         except Exception:
             log.exception("The close-up was not read")

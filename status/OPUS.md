@@ -33,6 +33,11 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 - About 27 pictures a second with reading only. With the live count on it was 5 to 16; the video no longer waits for the count and now runs at about 18.
 - After Start checking only 2 or 3 of the same 4 standing tops were marked. Cause: the check for shine dropped clean tops with white wires. Fixed for boxes with fewer than 25 tops: a top counts when the trained model and the OpenCV counter both see it. The lying capacitor is now found too (`lying.py`, made by GPT-6.3 Astra).
 - After the fix, on 3 real 4K phone pictures of 4 standing and 1 lying: 5 of 5 in both modes. Live at 21:57, with the blank side of the lying one up: 5 of 5 in 30 of 30 looks in Adjust and 20 of 20 in checking, at about 27 and 31 pictures a second. The first live try missed the lying one, because the finder needed the print; Astra fixed it.
+- 22:23, box on a blue cloth, tripod out of the middle: 5 of 5 (4 standing, 1 lying) and the label 2.25 MFD, 440 VAC in 60 of 60 looks, 32 pictures a second. BOSS tested it too. Before the count was made steady (7 of 9 pictures must agree), 2 of 40 looks said 6.
+- One real 4K picture with 4 lying at angles and 1 standing: 5 of 5 (`lying.py`, second and third version by Astra). In that picture the label inside the box is now read as 2.50 MFD, 440 VAC, by cutting out the place of the rating next to the word CAPACITORS. With 48 changed copies of two pictures (turned, darker, blurred) the first version gave no wrong rating, but it missed most. The present version was not measured that way.
+- The label is now also shown after Start checking when a box has fewer than 25 tops. It is for looking only and does not count as read. Seen live at 22:27: 2.25 MFD, 440 VAC about 4 s after Start checking.
+- The phone's own Camera app stops our video. Close it. The phone also stopped its camera by itself a second time.
+- Live lens zoom: Astra wrote it, branch `lens-zoom` in the clone qc-codex only (17 tests passed). Not joined, not tested on the phone.
 - In Adjust the text search slowed the video to about 12 pictures a second. It now rests 1 s after a miss: about 29 to 35 on average, 5 of 5 all the time.
 - Once the phone itself stopped its camera ("Camera capture failed") after about 47 s. The app started the video again by itself. Cause not known. On one older, smaller picture (video size, enlarged) 1 of the 4 standing was missed.
 - The check for shine still works in a full box. With white wires it can drop real tops there. That gives Amber or Red, not a wrong Green.
@@ -56,7 +61,7 @@ State: ready for BOSS to test with the phone (connected, running at 1x)
 ## Tests run and their results
 | Suite | Result |
 |---|---|
-| `tests/integration` | 157: 156 passed, 1 missed reading of the 3.15 photo. Fixed in `close_up.py`; its test file was run again: 36 passed |
+| `tests/integration` and `tests/antigravity/test_web.py` | 167 passed |
 | `tests/antigravity` | 104 passed |
 | `tests/codex -m "not phone"` | 163 passed (7 of them new), 1 phone test not run |
 | `tests/verify -m "not phone"` | 48 passed, 2 failed (known ways 1 and 5) |

@@ -48,11 +48,11 @@ class TrainedLids:
             c[0] != d[0] and math.hypot(c[1] - d[1], c[2] - d[2]) < .5 * d[3] for c in circles)]
 
     def loose(self, image: np.ndarray) -> list:
-        """(x, y, r) of each top that both counters see, wherever it stands. The check for shine in a full box
-        would drop a clean top with white wires, so it is not used here."""
+        """(x, y, r) of each top that the model is sure of or both counters see, wherever it stands.
+        The check for shine in a full box would drop a clean top with white wires, so it is not used here."""
         tops = [c for c in self._circles.detect(image) if c[0] == "lid"]
-        return [d[1:4] for d in self._model.detect(image) if d[0] == "lid" and any(
-            math.hypot(c[1] - d[1], c[2] - d[2]) < .5 * d[3] for c in tops)]
+        return [d[1:4] for d in self._model.detect(image) if d[0] == "lid" and (d[4] >= .8 or any(
+            math.hypot(c[1] - d[1], c[2] - d[2]) < .5 * d[3] for c in tops))]
 
 
 def _mark(gray: np.ndarray, x: float, y: float, r: float) -> float:

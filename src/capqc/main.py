@@ -33,6 +33,7 @@ _WAITING = {
     Scene.CLOSED_BOX: "Reading the sticker",
 }
 _RETRY_SECONDS = 3.0
+_TEST = "Test reading"
 _ALARM = "for i in 1 2 3; do afplay /System/Library/Sounds/Sosumi.aiff; done"  # macOS
 
 
@@ -121,7 +122,7 @@ class Pipeline:
         self._capacitors, self._counter, self._stickers = capacitors, counter, stickers
         self._alarm, self._close_up, self._loose = alarm, close_up, loose
         self._marks, self._smooth = ([], None, ""), False
-        self._loose_seen, self._loose_time = None, 0.0
+        self._loose_seen, self._loose_time, self._inset = None, 0.0, (None, "")
         self._scenes = SceneDetector(cfg)
         self.session = BoxSession(cfg)
         self._scene = Scene.EMPTY
@@ -136,7 +137,7 @@ class Pipeline:
             if scene in _BOXES and self._scene not in _BOXES:
                 self._flush_capacitors(frame)
             self._enter(scene)
-        overlays = []
+        overlays, self._inset = [], (None, "")
         # A frame is read only when it shows the settled scene itself. While a box arrives the scene
         # is still the old one, and a white box has the shape of a capacitor.
         seen = self._scenes.seen
@@ -146,7 +147,7 @@ class Pipeline:
             overlays = self._read_capacitors(frame)
         elif seen is None:
             overlays = [Overlay("text", ((40, 80),), Status.NONE, "Item is not fully in view")]
-        self._publish(frame, overlays)
+        self._publish(frame, overlays, *self._inset)
 
     def _flush_capacitors(self, frame: Frame) -> None:
         """A box is here: report a capacitor that left unread, so it cannot be forgotten."""
@@ -187,20 +188,28 @@ class Pipeline:
 
     def preview(self, frame: Frame) -> None:
         """Adjusting the camera: the picture, and the print of a capacitor that is held or laid anywhere."""
-        read, picture = self._close_up.show(frame.image) if self._close_up else (None, None)
-        message, shown, overlays = "Adjust the camera, then press Start checking", None, []
+        text, shown, picture = self._read_close(frame)
+        found, overlays = [], []
         seen = self._count_loose(frame)
         if seen:
-            message = f"Capacitors in view: {words(seen)}. This is a test. Press Start checking for the real check"
+            found.append(f"Capacitors in view: {words(seen)}")
             overlays = self._loose_marks(seen)
-        if read:
-            text = ", ".join(filter(None, [f"{read.rating} {read.unit}", read.voltage]))
-            message = f"Read: {text}. This is a test. Press Start checking for the real check"
-            # Status NONE: a test reading is never a Green result.
-            shown = CapacitorRead(0, Status.NONE, read.rating, read.confidence, 0, 0, "Test reading", (0, 0, 0, 0), read)
+        if shown:
+            found.append(f"Label: {text}")
+        message = ". ".join([*found, "This is a test. Press Start checking for the real check"]
+                            if found else ["Adjust the camera, then press Start checking"])
         self._state.update(scene=Scene.EMPTY, status=Status.NONE, count=None, label=None, verdict=None,
                            last_capacitor=shown, message=message)
-        self._publish(frame, overlays, picture, text if read else "Reading")
+        self._publish(frame, overlays, picture, text)
+
+    def _read_close(self, frame: Frame) -> tuple:
+        """(text, reading, zoomed picture) of a capacitor lying anywhere. Status NONE: it is never a Green result."""
+        read, picture = self._close_up.show(frame.image) if self._close_up else (None, None)
+        if not read:
+            return "Reading", None, picture
+        text = ", ".join(filter(None, [f"{read.rating} {read.unit}", read.voltage]))
+        return text, CapacitorRead(0, Status.NONE, read.rating, read.confidence, 0, 0, _TEST, (0, 0, 0, 0),
+                                   read), picture
 
     def stopped(self, frame: Frame) -> None:
         """Detection is switched off on the page: the picture only."""
@@ -264,9 +273,15 @@ class Pipeline:
             kept, reds = self.session.count, self.session.capacitor_reds
             seen = self._count_loose(frame) if kept.count < 25 else None  # too few for the pattern of a full box
             if seen:
+                text, shown, picture = self._read_close(frame)
+                self._inset = picture, text
+                last = self._state.snapshot()["last_capacitor"]
+                if last is None or last["reason"] == _TEST:  # a real reading stays
+                    self._state.update(last_capacitor=shown)
                 self._state.update(count=dataclasses.replace(kept, count=sum(seen)),
                                    status=Status.RED if reds else kept.status,
-                                   message=". ".join([f"Capacitors in the box: {words(seen)}. A full box has 50", *reds]))
+                                   message=". ".join([f"Capacitors in the box: {words(seen)}. A full box has 50",
+                                                      *([f"Label: {text}"] if shown else []), *reds]))
                 return self._loose_marks(seen)
             self._state.update(count=kept, status=Status.RED if reds else kept.status,
                                message=". ".join([*reds, kept.reason]))
