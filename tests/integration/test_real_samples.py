@@ -12,6 +12,8 @@ from test_scene import BROWN, belt, box  # noqa: E402
 from capqc.capacitor_reader import CapacitorReader  # noqa: E402
 from capqc.config import ROOT, load_config  # noqa: E402
 from capqc.contracts import AppState, Frame  # noqa: E402
+from capqc.circle_lids import CircleLidDetector  # noqa: E402
+from capqc.lid_counter import LidCounter  # noqa: E402
 from capqc.main import Pipeline  # noqa: E402
 from capqc.ocr_engine import BackupReader, PrimaryReader  # noqa: E402
 from capqc.sticker_reader import StickerReader  # noqa: E402
@@ -111,3 +113,35 @@ def test_unread_capacitor_just_before_the_box_is_not_forgotten(readers):
         line.pipe.session.add_capacitor(cap("2.50"))
     line.show(photo("belt_2.00.jpg"), 2)  # too short to read, then the box comes at once
     assert line.finish()["verdict"]["status"] != "GREEN"
+
+
+def open_box(gone=()):
+    """The real photo of a full box, laid in a 4K frame on a dark belt. `gone` puts holes in it."""
+    image = photo("box_full_50.jpg")
+    for x, y in gone:
+        cv2.circle(image, (x, y), 51, (45, 62, 85), -1)
+    image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
+    scale = 2000 / image.shape[0]
+    image = cv2.resize(image, None, fx=scale, fy=scale)
+    frame = cv2.resize(belt(), (3840, 2160))
+    top, left = (2160 - image.shape[0]) // 2, (3840 - image.shape[1]) // 2
+    frame[top:top + image.shape[0], left:left + image.shape[1]] = image
+    return frame
+
+
+@pytest.mark.parametrize("gone,passes", [((), True), (((594, 509),), False), (((297, 207), (594, 509)), False)])
+def test_real_full_box_without_a_trained_model(readers, gone, passes):
+    line = Line(readers)
+    cfg = load_config()
+    line.pipe._counter = LidCounter(cfg, CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"]))
+    line.capacitor("2.50")
+    line.fill()
+    line.show(open_box(gone), 14)
+    counted = line.state.snapshot()["count"]
+    line.show(belt(), 6)
+    line.show(STICKER, 26)
+    verdict = line.state.snapshot()["verdict"]
+    if passes:
+        assert counted["count"] == 50 and verdict["status"] == "GREEN", verdict["reasons"]
+    else:
+        assert verdict["status"] != "GREEN"

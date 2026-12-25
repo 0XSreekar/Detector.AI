@@ -43,7 +43,9 @@ Open the video, pause it and zoom in on the rating.
 
 Fix the phone there and do not move it again. Training videos and live use must have the same height and the same zoom.
 
-## Step 4: record, label, train
+## Step 4: record, label, train (not needed now)
+
+The app counts without a trained model: it looks for the round white tops and the 10 x 5 pattern. Do this step only if the live count is too often Amber. A trained `models/lids.pt` is used by itself when it is there.
 
 Follow `DATA.md`, part 1. Both people label, Mac 2 trains.
 
@@ -60,11 +62,11 @@ pip install -r requirements.txt
 ## Step 5: show the counting sample
 
 ```bash
-python scripts/demo_count.py --sample 5 --source data/raw/box/<a video not used in training>
+python scripts/demo_count.py --sample 5 --source <a video or photo of the open box>
 python scripts/demo_count.py --sample 5 --source phone
 ```
 
-The first line plays a video. The second is live from the phone.
+The first line plays a file. The second is live from the phone. In `~/Downloads/qc-opus` write `../qc-venv/bin/python` in place of `python`.
 
 ## Step 6: run the full app
 
@@ -75,7 +77,9 @@ PYTHONPATH=src ../qc-venv/bin/python -m capqc.main --source phone
 
 Then open http://127.0.0.1:8000 in the browser. A video file works in place of `phone`. `Ctrl+C` stops the app.
 
-Without `models/lids.pt`, or with a sample model that knows only `lid`, the app reads capacitors and stickers but does not count, so no box can pass.
+**Put a dark cloth under everything.** On a brown table or floor the app can take the table for an open box.
+
+If the count is Amber, "Move the wires": bend the wires away from the tops and hold the box still. Do not use a sample model that knows only `lid`: then no box can pass.
 
 All 50 capacitors must pass the camera before the open box. With fewer, the screen turns Red and the Mac plays a warning sound three times. Keep the sound of the Mac on.
 

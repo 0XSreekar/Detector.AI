@@ -7,6 +7,7 @@ import logging
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Iterable, Optional
 
 import cv2
@@ -199,6 +200,7 @@ class Pipeline:
 
 def build(cfg: dict, state: AppState) -> Pipeline:
     from capqc.capacitor_reader import CapacitorReader
+    from capqc.circle_lids import CircleLidDetector
     from capqc.lid_counter import LidCounter
     from capqc.ocr_engine import BackupReader, PrimaryReader
     from capqc.sticker_reader import StickerReader
@@ -207,7 +209,9 @@ def build(cfg: dict, state: AppState) -> Pipeline:
     # The backup loads on its first read. Done here, or the first unclear capacitor stops the app for 1 to 2 s.
     backup.read_line(np.full((48, 320, 3), 255, np.uint8))
     try:
-        counter = LidCounter(cfg)
+        # Without a trained model the round white tops are found directly.
+        trained = Path(cfg["lids"]["model"]).is_file()
+        counter = LidCounter(cfg, None if trained else CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"]))
     except ModelMissing as error:
         log.warning("%s", error)
         counter = None

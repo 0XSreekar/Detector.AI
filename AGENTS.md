@@ -8,7 +8,7 @@ Read this file, `PROJECT.md`, `INTERFACES.md` and your own file in `tasks/`. The
 |---|---|
 | **Claude Opus** | Chancellor. Design, joining, final decisions |
 | **Antigravity** | Builder. Counting, training scripts, screen |
-| **Codex** | Builder. Phone video, reading, sticker |
+| **Codex** (GPT-6.3 Astra, in the ChatGPT app) | Builder. Phone video, reading, sticker, finding lids without training |
 | **Claude Sonnet** | Verifier. Tests everything, builds nothing |
 
 ## Files you may change
@@ -16,7 +16,7 @@ Read this file, `PROJECT.md`, `INTERFACES.md` and your own file in `tasks/`. The
 | Agent | Files |
 |---|---|
 | Opus | `*.md` in the root, `tasks/`, `config/`, `samples/`, `.gitignore`, `requirements.txt`, `pytest.ini`, `tests/integration/`, `status/OPUS.md`, and in `src/capqc/`: `__init__.py`, `contracts.py`, `config.py`, `scene.py`, `session.py`, `main.py` |
-| Codex | `tests/codex/`, `status/CODEX.md`, and in `src/capqc/`: `capture.py`, `ocr_engine.py`, `rating_parser.py`, `capacitor_reader.py`, `sticker_reader.py` |
+| Codex | `tests/codex/`, `status/CODEX.md`, and in `src/capqc/`: `capture.py`, `ocr_engine.py`, `rating_parser.py`, `capacitor_reader.py`, `sticker_reader.py`, `circle_lids.py` |
 | Antigravity | `scripts/`, `tests/antigravity/`, `status/ANTIGRAVITY.md`, and in `src/capqc/`: `lid_counter.py`, `slot_grid.py`, `web/` |
 | Sonnet | `tests/verify/`, `status/SONNET.md` |
 
