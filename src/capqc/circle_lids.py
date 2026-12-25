@@ -69,6 +69,34 @@ _D = np.hypot(_X, _Y)
 _ANGLES = np.arange(128) * (np.pi/64)
 _RAYS = np.stack((np.cos(_ANGLES), np.sin(_ANGLES)), axis=-1)
 _RINGS = (26 + np.arange(11, 26)[:, None, None]*_RAYS).astype('f')
+_NEIGHBORHOOD = np.mgrid[-40:41, -40:41][::-1].transpose(1, 2, 0).astype('f') / 20
+_DIST = np.linalg.norm(_NEIGHBORHOOD, axis=2)
+
+
+def _hole(image, x, y, r, light):
+    grid = _NEIGHBORHOOD * float(r) + np.array([x, y], 'f')
+    patch = cv2.remap(image, grid, None, cv2.INTER_LINEAR)
+    # Hue is unstable near black. Average the channels before testing colour.
+    smooth = cv2.GaussianBlur(patch, (7, 7), 1.2)
+    gray = cv2.cvtColor(smooth, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(smooth, cv2.COLOR_BGR2HSV)
+    brown = cv2.inRange(hsv, (5, 60, 0), (22, 195, 255))
+    brown[cv2.subtract(smooth[:, :, 2], smooth[:, :, 0]) < .035*light] = 0
+    floor = (gray < .55*light) & (brown > 0)
+    if floor[_DIST < .82].mean() < .30 or (gray[_DIST < .75] < .58*light).mean() < .63:
+        return False
+    # A flap continues beyond the site. Discard thin connections to the
+    # walls and require a broad, bounded opening near the centre.
+    depth = cv2.distanceTransform(floor.astype('B'), cv2.DIST_L2, 5)
+    if depth[_DIST < .65].max() < 5:
+        return False
+    # A change in tone can separate the recessed floor from a brown wall.
+    span = cv2.morphologyEx(gray, cv2.MORPH_GRADIENT, np.ones((5, 5), 'B'))
+    _, regions = cv2.connectedComponents(((depth >= 3) & (span < .075*light)).astype('B'))
+    inside = np.unique(regions[(_DIST < .65) & (depth >= 5) & (regions > 0)])
+    if not len(inside):
+        return False
+    return not np.isin(regions[_DIST > 1.55], inside).any()
 
 
 def _arc(gray, white, light, strong):
@@ -134,9 +162,9 @@ class CircleLidDetector:
         shifts = strong[dist.argmin(axis=2), :2] - centers
         shifts[dist.min(axis=2) > .45*r] = 0
         centers = centers + .5*(shifts.mean(0) + shifts.mean(1, keepdims=True))
-        return self._grid(centers.reshape(-1, 2), r, pts, gray, white, brown, light, scale)
+        return self._grid(centers.reshape(-1, 2), r, pts, small, gray, white, brown, light, scale)
 
-    def _grid(self, centers, r, pts, gray, white, brown, light, scale):
+    def _grid(self, centers, r, pts, image, gray, white, brown, light, scale):
         d = np.linalg.norm(centers[:, None] - pts[None, :, :2], axis=2) / r
         # A wire can make a stronger peak between lids. Prefer peaks close to
         # the lattice, and check the predicted site even if a rim was found.
@@ -145,6 +173,10 @@ class CircleLidDetector:
         candidates = pts[score.argmax(axis=1)].copy()
         candidates[score.max(axis=1) == 0, 3] = 0
         disk, rims = _patches(candidates[:, :2], candidates[:, 2], white, gray)
+        # Even a partial flap can leave enough of the rim to vote for a lid.
+        board = cv2.cvtColor(cv2.GaussianBlur(image, (7, 7), 1.5), cv2.COLOR_BGR2HSV)
+        board = cv2.inRange(board, (5, 55, 0), (22, 195, 255))
+        covers, = _patches(candidates[:, :2], candidates[:, 2], board)
         patches, masks, floor = _patches(centers, np.full(len(centers), r), gray, white, brown)
         core = masks[:, _D < .65].mean(axis=1)/255
         fill = disk[:, _D < .82].mean(axis=1)/255
@@ -155,19 +187,18 @@ class CircleLidDetector:
             dark = (patches[i] < .38*light).astype(np.uint8)
             width = cv2.distanceTransform(dark, cv2.DIST_L2, 5)[_D < .6].max()/20
             cavity = dark & (floor[i] > .055*light)
-            area = cavity[_D < .82].mean()
             frac = dark[_D < .78].mean()
             cx, cy, rad, vote = candidates[i]
             bright = patches[i][_D < .72].mean() / light
             clear = vote > .24
             if (vote and (clear or bright > .53) and texture[i] > .025
                     and core[i] > .22 and fill[i] > .32 and width < .25 and frac < .45
-                    and cavity[_D < .65].mean() < .08 and _arc(rims[i], disk[i], light, clear)):
+                    and cavity[_D < .65].mean() < .08 and _arc(rims[i], disk[i], light, clear)
+                    and cv2.blur(covers[i], (7, 7))[_D < .87].max() < 215):
                 occupied.flat[i] = True
                 out.append(('lid', cx/scale, cy/scale, rad/scale, min(.99, .42+vote)))
-            elif (core[i] < .1 and frac > .60 and width > .32 and area > .25
-                  and cv2.distanceTransform(cavity, cv2.DIST_L2, 5)[_D < .65].max() > 5
-                  and r < x < gray.shape[1]-r and r < y < gray.shape[0]-r):
+            elif (core[i] < .12 and r < x < gray.shape[1]-r and r < y < gray.shape[0]-r
+                  and _hole(image, x, y, r, light)):
                 holes.append(i)
         # Extrapolating an entire missing edge can put holes outside the box.
         for i in holes:
@@ -192,7 +223,9 @@ class CircleLidDetector:
             support = np.convolve(np.r_[rim, rim[:31]], np.ones(32), 'valid')
             # A plain white cup lacks the local shadows of sockets and leads.
             core = g[_D < .62]
+            # Blur softens the sockets before it erases a complete rim.
+            ratio = .93 if v > .45 and rim.mean() > .85 and support.min() >= 18 else .87
             if (v > .28 and f > .45 and rim.mean() > .65 and support.min() >= 10
-                    and core.mean() > .52 and core.min() < .87*core.mean() and core.std() > .025):
+                    and core.mean() > .52 and core.min() < ratio*core.mean() and core.std() > .025):
                 out.append(('lid', x/scale, y/scale, r/scale, min(.99, .42+v)))
         return out

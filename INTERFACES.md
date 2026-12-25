@@ -12,6 +12,7 @@ The full code for `src/capqc/contracts.py` and `config/config.yaml` is at the en
 | `capacitor_reader.py` | `CapacitorReader(cfg, primary, backup)` | Codex |
 | `sticker_reader.py` | `StickerReader(cfg, primary, backup)` | Codex |
 | `lid_counter.py` | `LidCounter(cfg, detector=None)` | Antigravity |
+| `circle_lids.py` | `CircleLidDetector(rows, cols)`, finds lids and holes without a trained model | Codex |
 | `slot_grid.py` | `fit_grid(...)`, `assign(...)` | Antigravity |
 | `web/` | `create_app(state) -> FastAPI` | Antigravity |
 | `scene.py` | `SceneDetector(cfg)` | Opus |
@@ -37,6 +38,7 @@ All three use frames from the same phone.
 - `from capqc.config import load_config`. `cfg = load_config()` is a plain nested dict, for example `cfg["lids"]["agree"]`. Every `cfg` argument on this page is this whole dict. `cfg["lids"]["model"]` is an absolute path.
 - `LidCounter(cfg, detector=None, sample=None)`. `sample=5` is sample mode: count lids without the grid and compare with 5.
 - A detector is any object with `names`, the set of class names it knows, and `detect(image)`, which returns a list of `(name, x, y, r, confidence)` in pixels of the frame. `name` is `"lid"` or `"empty_slot"`. Tests pass in a fake one.
+- The app passes `CircleLidDetector` when `models/lids.pt` is not there.
 - With no detector and no model file, `LidCounter(...)` raises `ModelMissing` when it is created.
 
 ## `parse_capacitor(lines) -> ParsedCapacitor`
