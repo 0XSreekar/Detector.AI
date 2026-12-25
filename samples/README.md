@@ -23,4 +23,7 @@ Photos taken by hand. None is from a moving belt or from the final camera positi
 | `box_long_side_b.jpg` | Long side. No sticker |
 | `box_open_5.jpg` | Open box, 5 capacitors, one of each type |
 | `box_1_lying_blank.jpg`, `box_1_lying_print.jpg` | Cut from the live phone view: 4 standing, 1 lying (blank side or print up) |
+| `box_on_cloth.jpg` | Live phone view, right part cut off: 4 standing, 1 lying 2.25 MFD |
+| `cloth_with_flowers.jpg` | The same view with the box painted out. No capacitor |
+| `labels/` | 14 real capacitors, upright, 960 x 510, cut so that the word CAPACITORS is always at the same place. For `scripts/train_rating.py`. Name = rating |
 | `box_full_50.jpg` | Factory box, 50 capacitors, 10 rows of 5 |

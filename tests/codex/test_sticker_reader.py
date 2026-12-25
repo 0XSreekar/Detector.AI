@@ -10,9 +10,21 @@ from capqc.sticker_reader import StickerReader
 STICKER = "sticker_2.50_qty50.jpg"
 
 
+@pytest.fixture
+def short_window(cfg):
+    """Exercise the original decision rules without the extended retry window."""
+    cfg["sticker"].pop("give_up_frames", None)
+
+
 def play(reader, image, frames):
     results = [reader.update(Frame(image, i, i / 30)) for i in range(frames)]
     return [r for r in results if r is not None]
+
+
+def finish_after(reader, image, frames):
+    """An unresolved box leaves the view after these frames."""
+    assert play(reader, image, frames) == []
+    return reader.finish()
 
 
 @pytest.mark.parametrize("quarter_turns", [0, 1, 2, 3])
@@ -22,7 +34,7 @@ def test_real_sticker(cfg, primary, backup, sample, width, quarter_turns):
     if width:
         image = cv2.resize(image, (width, round(image.shape[0] * width / image.shape[1])), interpolation=cv2.INTER_AREA)
     reader = StickerReader(cfg, primary, backup)
-    (result,) = play(reader, np.ascontiguousarray(np.rot90(image, quarter_turns)), 6)
+    (result,) = play(reader, np.ascontiguousarray(np.rot90(image, quarter_turns)), cfg["sticker"]["agree"])
     assert (result.status, result.sticker_found) == (Status.GREEN, True)
     assert (result.rating_value, result.quantity) == (Decimal("2.50"), 50)
     assert result.confidence >= 0.8 and "QTY" in result.raw_text
@@ -38,6 +50,7 @@ def test_overlay_is_on_the_text_when_the_box_is_upside_down(cfg, primary, backup
         assert np.abs(size - np.mean(a.points, axis=0) - np.mean(b.points, axis=0)).max() < 15
 
 
+@pytest.mark.usefixtures("short_window")
 @pytest.mark.parametrize("name", ["box_qr_end.jpg", "box_long_side_a.jpg", "box_long_side_b.jpg"])
 def test_no_sticker(cfg, primary, backup, sample, name):
     reader = StickerReader(cfg, primary, backup)
@@ -50,7 +63,7 @@ def test_no_sticker(cfg, primary, backup, sample, name):
 def test_covered_decimal_is_not_green(cfg, primary, backup, sample):
     image = sample(STICKER)
     cv2.rectangle(image, (1204, 568), (1230, 640), (235, 235, 235), -1)
-    (result,) = play(StickerReader(cfg, primary, backup), image, 6)
+    result = finish_after(StickerReader(cfg, primary, backup), image, cfg["sticker"]["frames"])
     assert (result.status, result.reason) == (Status.AMBER, "Rating not clear")
 
 
@@ -67,8 +80,13 @@ def test_second_sticker_in_any_direction(cfg, primary, backup, sample, text, qua
     image = np.full((900, 1900, 3), 120, np.uint8)
     image[40:500, 40:860] = label
     image[40 : 40 + other.shape[0], 930 : 930 + other.shape[1]] = other
-    (result,) = play(StickerReader(cfg, primary, backup), image, 6)
-    assert (result.status is Status.GREEN) == (text is None), result
+    reader = StickerReader(cfg, primary, backup)
+    if text:
+        result = finish_after(reader, image, cfg["sticker"]["frames"])
+        assert result.status is not Status.GREEN, result
+    else:
+        (result,) = play(reader, image, 6)
+        assert result.status is Status.GREEN, result
 
 
 # Decisions, with stand-ins for the models
@@ -76,16 +94,17 @@ def test_second_sticker_in_any_direction(cfg, primary, backup, sample, text, qua
 
 def test_rating_with_one_decimal_is_amber(cfg, fake, make_line):
     reader = StickerReader(cfg, fake(lines=[make_line("2.5 MFD"), make_line("QTY: 50 No's")]), fake())
-    (result,) = play(reader, np.zeros((60, 100, 3), np.uint8), 6)
+    result = finish_after(reader, np.zeros((60, 100, 3), np.uint8), cfg["sticker"]["frames"])
     assert (result.status, result.rating_value, result.reason) == (Status.AMBER, None, "Rating not clear")
 
 
 def test_only_the_rating_is_unreadable(cfg, fake, make_line):
     reader = StickerReader(cfg, fake(lines=[make_line("2.50 MFD"), make_line("440V, 50 Hz")]), fake())
-    (result,) = play(reader, np.zeros((60, 100, 3), np.uint8), 6)
+    result = finish_after(reader, np.zeros((60, 100, 3), np.uint8), cfg["sticker"]["frames"])
     assert (result.status, result.sticker_found, result.reason) == (Status.RED, True, "Unreadable sticker")
 
 
+@pytest.mark.usefixtures("short_window")
 def test_doubtful_line_needs_the_backup(cfg, fake, make_line):
     lines = [make_line("2.50 MFD", 0.5), make_line("QTY: 50 No's")]
     image = np.zeros((60, 100, 3), np.uint8)
@@ -96,6 +115,7 @@ def test_doubtful_line_needs_the_backup(cfg, fake, make_line):
         assert result.status is Status.RED
 
 
+@pytest.mark.usefixtures("short_window")
 def test_frames_that_disagree_are_amber(cfg, fake, make_line):
     primary = fake()
     reader = StickerReader(cfg, primary, fake())
@@ -161,6 +181,19 @@ def test_second_cut_can_veto_but_never_replace_a_rating(cfg, fake, make_line):
     assert (result.status, result.rating_value) == (Status.GREEN, Decimal("2.50"))
 
 
+@pytest.mark.parametrize("reverse, votes", [("2.0 MFD", 4), ("2.00 MFD", 8)])
+def test_reverse_backup_disagreement_needs_a_complete_rating(cfg, fake, make_line, reverse, votes):
+    image = np.zeros((60, 100, 3), np.uint8)
+    image[0, 0] = 255
+    good = [make_line("2.50 MFD"), make_line("QTY: 50")]
+    primary = fake()
+    primary.read = lambda view: good if view[0, 0, 0] else [make_line(reverse, 0.77)]
+    reader = StickerReader(cfg, primary, fake(make_line("2.50 MFD")))
+    assert not play(reader, image, votes - 1)
+    (result,) = play(reader, image, 1)
+    assert (result.status, result.rating_value) == (Status.GREEN, Decimal("2.50"))
+
+
 def test_conflict_requires_double_votes_and_a_clear_reverse_view(cfg, fake, make_line):
     cfg["sticker"]["give_up_frames"] = 12
     good = [make_line("2.50 MFD"), make_line("QTY: 50")]
@@ -207,5 +240,5 @@ def test_high_confidence_glare_is_not_a_vote(cfg, fake, make_line, sample, readi
     image[18:90, x - 1100 : x - 1090] = 235
     line = TextLine(reading + " MFD", 0.99, np.array([[19, 25], [365, 18], [367, 83], [20, 91]], np.float32))
     reader = StickerReader(cfg, fake(line, [line, make_line("QTY: 50")]))
-    (result,) = play(reader, image, 6)
+    result = finish_after(reader, image, cfg["sticker"]["frames"])
     assert (result.status, result.rating_value) == (Status.AMBER, None)

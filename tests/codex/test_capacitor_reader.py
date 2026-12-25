@@ -74,10 +74,15 @@ def test_belt_at_4k(reader, sample, rating, length):
 
 
 def test_live_views_at_4k(reader, sample):
-    clean = cv2.resize(sample("../clean.jpg"), (3840, 2160))
-    (body,) = reader._find(clean)
+    def view(name):
+        crop = cv2.resize(sample(name), None, fx=3, fy=3)
+        image = np.full((2160, 3840, 3), (180, 196, 215), np.uint8)  # warm grey floor
+        image[:, : crop.shape[1]] = crop
+        return image
+
+    (body,) = reader._find(view("box_on_cloth.jpg"))
     assert not body.touching and np.linalg.norm(body.center - (1008, 996)) < 30
-    cloth = cv2.resize(sample("../cloth.jpg"), (3840, 2160))
+    cloth = view("cloth_with_flowers.jpg")
     assert reader._find(cloth) == []
     assert play(reader, [cloth] * 7) == []
 

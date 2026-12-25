@@ -132,6 +132,9 @@ class StickerReader:
         again = parse_sticker([second])
         same = (read.rating_value, read.quantity) == (again.rating_value, again.quantity)
         if self._give_up is not None and _conflict([read, again]):
+            # A weak upside-down "2.0 MFD" is neither a vote nor evidence against a full rating.
+            if read.quantity is None and read.rating_value is not None and not _two_decimals(read.rating_value):
+                return None
             self._doubt = self._doubt or "Frames disagree"
         return TextLine(second.text, second.confidence, line.polygon) if same or not _found(read) else None
 
