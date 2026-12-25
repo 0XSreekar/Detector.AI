@@ -15,7 +15,7 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from capqc.config import load_config
-from capqc.contracts import AppState, Frame, ModelMissing, Overlay, Scene, SourceError, Status
+from capqc.contracts import AppState, CapacitorRead, Frame, ModelMissing, Overlay, Scene, SourceError, Status
 from capqc.scene import SceneDetector
 from capqc.session import BoxSession
 
@@ -60,6 +60,18 @@ def draw(image: np.ndarray, overlays: Iterable[Overlay], width: int) -> np.ndarr
     return out
 
 
+def add_inset(picture: np.ndarray, inset: np.ndarray, caption: str) -> None:
+    """The zoomed print in the top right corner, with what was read under it."""
+    side = picture.shape[0] // 2
+    left = picture.shape[1] - side
+    picture[:side, left:] = cv2.resize(inset, (side, side), interpolation=cv2.INTER_AREA)
+    bar = side // 6
+    picture[side:side + bar, left:] = (30, 24, 20)
+    cv2.rectangle(picture, (left, 0), (picture.shape[1] - 1, side + bar), (255, 255, 255), 2)
+    cv2.putText(picture, caption, (left + 12, side + bar * 2 // 3), cv2.FONT_HERSHEY_SIMPLEX, side / 400,
+                (255, 255, 255), 2, cv2.LINE_AA)
+
+
 class Camera:
     """What the operator sets on the page. While adjusting, the picture is shown and nothing is checked."""
 
@@ -99,10 +111,10 @@ class Pipeline:
     """One frame in, the shared state updated. The readers are passed in, so tests can replace them."""
 
     def __init__(self, cfg: dict, state: AppState, capacitors, counter, stickers,
-                 alarm=sound_alarm) -> None:
+                 alarm=sound_alarm, close_up=None) -> None:
         self._cfg, self._state = cfg, state
         self._capacitors, self._counter, self._stickers = capacitors, counter, stickers
-        self._alarm = alarm
+        self._alarm, self._close_up = alarm, close_up
         self._scenes = SceneDetector(cfg)
         self.session = BoxSession(cfg)
         self._scene = Scene.EMPTY
@@ -167,10 +179,17 @@ class Pipeline:
         self._state.update(status=Status.RED if reds else Status.NONE, message=". ".join([*reds, message]))
 
     def preview(self, frame: Frame) -> None:
-        """Adjusting the camera: the picture only."""
+        """Adjusting the camera: the picture, and the print of a capacitor that is held or laid anywhere."""
+        read, picture = self._close_up.show(frame.image) if self._close_up else (None, None)
+        message, shown = "Adjust the camera, then press Start checking", None
+        if read:
+            text = ", ".join(filter(None, [f"{read.rating} {read.unit}", read.voltage]))
+            message = f"Read: {text}. This is a test. Press Start checking for the real check"
+            # Status NONE: a test reading is never a Green result.
+            shown = CapacitorRead(0, Status.NONE, read.rating, read.confidence, 0, 0, "Test reading", (0, 0, 0, 0), read)
         self._state.update(scene=Scene.EMPTY, status=Status.NONE, count=None, label=None, verdict=None,
-                           message="Adjust the camera, then press Start checking")
-        self._publish(frame, [])
+                           last_capacitor=shown, message=message)
+        self._publish(frame, [], picture, text if read else "Reading")
 
     def interrupted(self) -> None:
         """The video stopped and has started again."""
@@ -184,6 +203,9 @@ class Pipeline:
     def adjusted(self) -> None:
         """Adjusting is over. A run that had already begun cannot be Green any more."""
         begun = self.session.capacitors_read > 0
+        if self._close_up:
+            self._close_up.reset()
+        self._state.update(last_capacitor=None)
         self.interrupted()
         if not begun:
             self.session.restart()
@@ -236,8 +258,10 @@ class Pipeline:
                     message=". ".join(verdict.reasons), run_rating=None, capacitors_read=0)
         return self._stickers.overlays()
 
-    def _publish(self, frame: Frame, overlays) -> None:
+    def _publish(self, frame: Frame, overlays, inset: Optional[np.ndarray] = None, caption: str = "") -> None:
         picture = draw(frame.image, overlays, self._cfg["web"]["video_width"])
+        if inset is not None:
+            add_inset(picture, inset, caption)
         ok, jpeg = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 80])
         if ok:
             self._state.set_frame(jpeg.tobytes())
@@ -251,6 +275,7 @@ class Pipeline:
 def build(cfg: dict, state: AppState) -> Pipeline:
     from capqc.capacitor_reader import CapacitorReader
     from capqc.circle_lids import CircleLidDetector
+    from capqc.close_up import CloseUp, CloseUpReader
     from capqc.lid_counter import LidCounter
     from capqc.ocr_engine import BackupReader, PrimaryReader
     from capqc.sticker_reader import StickerReader
@@ -268,7 +293,9 @@ def build(cfg: dict, state: AppState) -> Pipeline:
         log.warning("%s", error)
         counter = None
         state.update(error=str(error))
-    return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup), counter, StickerReader(cfg, primary, backup))
+    return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup), counter, StickerReader(cfg, primary, backup),
+                    # Its own reader: it runs beside the main loop.
+                    close_up=CloseUpReader(CloseUp(cfg, *[PrimaryReader(cfg["capacitor"]["reader"])] * 2)))
 
 
 def run(cfg: dict, state: AppState, source: str, stop: threading.Event,

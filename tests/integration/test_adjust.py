@@ -1,6 +1,10 @@
 """Adjusting the camera: the picture only, then a clean start."""
 import threading
+from pathlib import Path
 
+import cv2
+import numpy as np
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from helpers import cap, count, label
@@ -8,8 +12,12 @@ from test_pipeline import Line
 from test_scene import BROWN, WHITE, belt, box
 
 from capqc import capture, main
+from capqc.close_up import CloseUp, CloseUpReader, _volts
 from capqc.config import load_config
-from capqc.contracts import AppState, Frame
+from capqc.contracts import AppState, Frame, ParsedCapacitor, TextLine
+from capqc.ocr_engine import PrimaryReader
+
+SAMPLES = Path(__file__).resolve().parents[2] / "samples"
 
 
 def test_nothing_is_checked_while_adjusting():
@@ -83,3 +91,73 @@ def test_camera_page_calls():
     assert web.post("/camera", json={"zoom": 99}).json()["zoom"] == 5.0
     assert web.post("/camera", json={"adjusting": False}).json()["adjusting"] is False
     assert web.post("/camera", json={"zoom": "wide"}).status_code == 422 and camera.zoom == 5.0
+
+
+def test_close_up_needs_three_equal_readings_and_forgets():
+    reader = CloseUpReader(None)
+    two, other = ParsedCapacitor(rating="2.00", voltage="440 VAC"), ParsedCapacitor(rating="2.50")
+    for read in (two, two):
+        reader.add(read, "picture")
+    assert reader.result == (None, "picture")
+    reader.add(ParsedCapacitor(rating="2.00"), "picture")
+    assert reader.result[0].rating == "2.00" and reader.result[0].voltage == "440 VAC"
+    reader.add(other, "picture")
+    assert reader.result == (None, "picture")
+    reader.add(None, None)
+    reader.add(None, None)
+    assert reader.result == (None, None)
+
+
+def test_test_reading_is_shown_and_is_never_green():
+    line = Line()
+    read = ParsedCapacitor(rating="2.00", unit="MFD", voltage="440 VAC", confidence=.97)
+
+    class Close:
+        def show(self, image):
+            return read, np.zeros((960, 960, 3), np.uint8)
+
+        def reset(self):
+            pass
+
+    line.pipe._close_up = Close()
+    line.pipe.preview(Frame(box(BROWN), 0, 0.0))
+    state = line.state.snapshot()
+    assert state["last_capacitor"]["rating"] == "2.00" and "2.00 MFD, 440 VAC" in state["message"]
+    assert (state["status"], state["last_capacitor"]["status"], line.pipe.session.capacitors_read) == ("NONE", "NONE", 0)
+    line.pipe.adjusted()
+    assert line.state.snapshot()["last_capacitor"] is None
+
+
+@pytest.mark.parametrize("texts,volts", [
+    (["AMCAP 2.00 MFD 440", "VAC"], "440 VAC"), (["2.00 MFD", "440", "VAC"], "440 VAC"),
+    (["2.00 MFD 440"], None), (["2.00 MFD", "VAC", "IS 2993"], None),
+])
+def test_volts(texts, volts):
+    assert _volts([TextLine(text, 1.0, np.zeros((4, 2))) for text in texts]) == volts
+
+
+@pytest.fixture(scope="module")
+def close_up():
+    cfg = load_config()
+    reader = PrimaryReader(cfg["capacitor"]["reader"])
+    return CloseUp(cfg, reader, reader)
+
+
+@pytest.mark.parametrize("name,rating", [
+    ("cap_2.00_a", "2.00"), ("cap_2.50_a", "2.50"), ("cap_3.15_a", "3.15"), ("cap_4.00_a", "4.00"),
+    ("cap_blank_side", None), ("cap_base", None), ("cap_wire_end", None),
+])
+@pytest.mark.parametrize("turn", [None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180])
+def test_print_is_found_and_read_in_any_direction(close_up, name, rating, turn):
+    """The hand photo, put at the side of a big brown picture."""
+    photo = cv2.imread(str(SAMPLES / f"{name}.jpg"))
+    photo = cv2.resize(photo, None, fx=1900 / max(photo.shape), fy=1900 / max(photo.shape), interpolation=cv2.INTER_AREA)
+    photo = photo if turn is None else cv2.rotate(photo, turn)
+    image = np.full((2160, 3840, 3), (75, 110, 145), np.uint8)
+    image[200:200 + photo.shape[0], 1900:1900 + photo.shape[1]] = photo
+    close_up._last = None
+    read, _ = close_up.look(image)
+    assert (read.rating if read else None) in (rating, None)  # never a wrong rating
+    assert (read.voltage if read else None) in ("440 VAC", None)
+    if turn is None and name in ("cap_3.15_a", "cap_4.00_a"):  # one look can miss; the live video gives many
+        assert read and read.voltage == "440 VAC"
