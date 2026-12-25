@@ -41,6 +41,20 @@ Count by hand before recording. For the box frames use two classes: `lid` and `e
 
 Do not train on the "one missing" picture from the PDF. Its hole is drawn on.
 
+## 3. Labels for the blur reader
+
+`models/rating.pt` reads labels that are blurred by movement. It learned from 14 real labels in `samples/labels`. More real labels make it better, most of all from the real belt.
+
+1. Take a sharp picture of a capacitor with the print up. Any size, any type.
+2. Give it to Opus. It is cut to 960 x 510 with the word CAPACITORS at the same place as in the others, and saved as `samples/labels/<rating>_<name>.jpg`.
+3. Train again, about one hour on the Mac:
+
+```bash
+python scripts/train_rating.py --weights models/rating.pt --steps 2500 --output models/rating_new.pt
+```
+
+Hold one label back (`--hold-back <name>`) to test on it. Replace the model only if the new one is better there.
+
 ## Still needed
 
 - [ ] Phone test and chosen position

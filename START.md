@@ -79,6 +79,23 @@ Then open http://127.0.0.1:8000 in the browser. A video file works in place of `
 
 The app opens in **Adjust**: nothing is checked and no alarm sounds. Lay one capacitor with its print up: the app finds it, zooms in and shows its rating and volts. With a few capacitors in an open box it counts the standing and the lying ones. **Stop detecting** switches all reading and counting off and leaves the picture. Move the phone, set the zoom (1x at the start), then press **Start checking**. **Adjust camera** brings you back. If capacitors were already read, that box can no longer be Green. A zoom set on the page is forgotten when the app stops; the lasting one is `capture.zoom` in `config/config.yaml`.
 
+**Moving belt.** Capacitors and stickers are read while they move. Only the count needs the open box to stand still.
+
+- Blur is the enemy. The phone about 30 cm above the belt and a strong lamp on it are worth more than any setting.
+- Try the two camera options, alone and together, and keep what reads best:
+
+```bash
+PYTHONPATH=src ../qc-venv/bin/python -m capqc.main --source phone --fast
+```
+
+```bash
+PYTHONPATH=src ../qc-venv/bin/python -m capqc.main --source phone --fast --light
+```
+
+`--fast` runs the camera at 4K with 120 pictures a second, so no picture is exposed longer than 1/120 s. The picture gets darker. `--light` switches the phone's light on. If the phone refuses one of them, the app says so in the terminal and goes on without both.
+
+- The belt or cloth should fill the picture. A white floor at the edge is ignored.
+
 **Put a dark cloth under everything.** On a brown table or floor the app can take the table for an open box.
 
 If the count is Amber, "Move the wires": bend the wires away from the tops and hold the box still. Do not use a sample model that knows only `lid`: then no box can pass.

@@ -132,6 +132,13 @@ class Pictures:
         """The cut-out body as the app makes it (960 x 512, gray), the place of the rating in it, its digits, upright?
 
         length: pixels of the capacitor in the camera picture. blur: pixels of movement in the camera picture."""
+        image, digits = self.capacitor(rng, rating, damage)
+        upside_down = rng.random() < 0.12 if upside_down is None else upside_down
+        seen, where = self.seen(image, rng, length, blur, upside_down)
+        return seen, where, [UNREADABLE] * 3 if upside_down else digits, not upside_down
+
+    def capacitor(self, rng: np.random.Generator, rating: Optional[str] = None, damage: bool = True):
+        """One capacitor with its rating written on it, and the digits that can be read."""
         if rating is None:
             last = rng.choice([0, 5]) if rng.random() < 0.6 else rng.integers(10)
             rating = OURS[rng.integers(5)] if rng.random() < 0.5 else f"{rng.integers(10)}.{rng.integers(10)}{last}"
@@ -145,10 +152,14 @@ class Pictures:
         if damage and rng.random() < 0.14:
             covered = self._cover_a_digit(image, (x, y, width, height), rng)
             if 0.08 < covered.max() <= 0.22:  # half covered: nobody can say what is right
-                return self.picture(rng, None, length, blur, upside_down, damage)
+                return self.capacitor(rng, None, damage)
             digits = [UNREADABLE if share > 0.22 else digit for share, digit in zip(covered, digits)]
+        return image, digits
 
-        upside_down = rng.random() < 0.12 if upside_down is None else upside_down
+    def seen(self, image: np.ndarray, rng: np.random.Generator, length: Optional[float] = None,
+             blur: Optional[float] = None, upside_down: bool = False, way: Optional[float] = None):
+        """The capacitor as the camera and the cutting give it, and the place of the rating. way: direction of the blur."""
+        image = image.copy()
         size = WIDTH / 825 * rng.uniform(0.93, 1.07)  # the app cuts the body so that it fills the picture
         place = cv2.getRotationMatrix2D((512, 243), rng.normal(0, 1.6) + 180 * upside_down, size)
         place[:, 2] += [WIDTH / 2 - 512 + rng.uniform(-22, 22), HEIGHT / 2 - 243 + rng.uniform(-75, 75)]
@@ -157,11 +168,10 @@ class Pictures:
             light = np.exp(-((rows - rng.uniform(60, 440)) / rng.uniform(8, 40)) ** 2) * rng.uniform(10, 120)
             image += light * (1 - 0.6 * (1 - ink(np.clip(image, 0, 255))[0]))
         length = length or rng.uniform(210, 680)
-        seen = self._camera(np.clip(image, 0, 255), place, length, blur, rng)
+        seen = self._camera(np.clip(image, 0, 255), place, length, blur, rng, way)
         cut = np.array([[SPAN[0] / CUT[0], 0, PLACE[0] - SPAN[0] / 2], [0, SPAN[1] / CUT[1], PLACE[1] - SPAN[1] / 2],
                         [0, 0, 1]])
-        where = (np.vstack([place, [0, 0, 1]]) @ cut)[:2].astype(np.float32)
-        return seen, where, [UNREADABLE] * 3 if upside_down else digits, not upside_down
+        return seen, (np.vstack([place, [0, 0, 1]]) @ cut)[:2].astype(np.float32)
 
     @staticmethod
     def _cover_a_digit(image: np.ndarray, box: Tuple[int, int, int, int], rng: np.random.Generator) -> np.ndarray:
@@ -188,14 +198,14 @@ class Pictures:
 
     @staticmethod
     def _camera(image: np.ndarray, place: np.ndarray, length: float, blur: Optional[float],
-                rng: np.random.Generator) -> np.ndarray:
+                rng: np.random.Generator, way: Optional[float] = None) -> np.ndarray:
         """Small as in the camera picture, moved, out of focus, sharpened, dark, noisy, compressed, and made big again."""
         scale = length / WIDTH
         size = (max(8, int(WIDTH * scale)), max(8, int(HEIGHT * scale)))
         small = cv2.warpAffine(image, place * scale, size, flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE)
         blur = (0 if rng.random() < 0.12 else rng.uniform(0, 0.030 * length)) if blur is None else blur
         if blur > 0.6:
-            way, half = rng.uniform(0, np.pi), int(np.ceil(blur / 2)) + 1
+            way, half = rng.uniform(0, np.pi) if way is None else way, int(np.ceil(blur / 2)) + 1
             path = np.zeros((8 * half + 4,) * 2, np.float32)
             middle = path.shape[0] / 2 - 0.5
             step = 2 * blur * np.array([np.cos(way), np.sin(way)])

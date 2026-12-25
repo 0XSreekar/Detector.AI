@@ -9,7 +9,7 @@ The full code for `src/capqc/contracts.py` and `config/config.yaml` is at the en
 | `capture.py` | `open_source(spec, cfg, zoom=None) -> VideoSource` | Codex |
 | `ocr_engine.py` | `PrimaryReader`, `BackupReader` | Codex |
 | `rating_parser.py` | `parse_capacitor(lines)`, `parse_sticker(lines)` | Codex |
-| `capacitor_reader.py` | `CapacitorReader(cfg, primary, backup)` | Codex |
+| `capacitor_reader.py` | `CapacitorReader(cfg, primary, backup, rating_net=None)` | Codex |
 | `sticker_reader.py` | `StickerReader(cfg, primary, backup)` | Codex |
 | `lid_counter.py` | `LidCounter(cfg, detector=None)` | Antigravity |
 | `circle_lids.py` | `CircleLidDetector(rows, cols)`, finds lids and holes without a trained model | Codex |
@@ -27,9 +27,10 @@ reader.overlays()               # what to draw for the last frame
 reader.reset()                  # forget everything, called when a new item arrives
 ```
 
-- `CapacitorReader.update` returns a **list**. Each capacitor is returned **once**.
+- `CapacitorReader.update` returns a **list**. Each capacitor is returned **once**: Green or Red as soon as it is sure, Amber only when it leaves the view or after `capacitor.give_up_frames` pictures.
+- `rating_net.py` (Opus) is our trained reader for blurred labels: `rating_net.load(cfg)` gives it, or `None` without `models/rating.pt`. `find(cut)` gives (upright, zone), a call gives (rating, confidence) or `None`.
 - `LidCounter.update` returns one `CountResult` or `None`.
-- `StickerReader.update` returns one `LabelRead` or `None`. `main.py` calls it only while a closed box is in view.
+- `StickerReader.update` returns one `LabelRead` or `None`. `main.py` calls it only while a closed box is in view, and `finish()` once when the box has left without a result.
 
 All three use frames from the same phone.
 
