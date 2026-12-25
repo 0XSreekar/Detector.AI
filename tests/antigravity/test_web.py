@@ -171,3 +171,19 @@ def test_web_index_offline_and_safety_rules() -> None:
     # Old GREEN never stays on screen when error is set or /state disconnects.
     assert "NO CONNECTION" in html
     assert "if (err.length > 0)" in html
+
+
+def test_web_camera_detect_button() -> None:
+    html_path = Path(__file__).resolve().parents[2] / "src" / "capqc" / "web" / "index.html"
+    html = html_path.read_text(encoding="utf-8")
+
+    # Button sits outside the Adjust/checking rows so it stays visible in both modes.
+    assert 'id="cameraDetectBtn"' in html
+    assert html.index('id="cameraStartBtn"') < html.index('id="cameraDetectBtn"') < html.index('id="cameraError"')
+    assert "Stop detecting" in html
+    assert "Start detecting" in html
+    assert "STOPPED" in html
+    assert "Detection is off. Press Start detecting" in html
+    assert "Detection is off" in html
+    assert 'typeof data.detecting === "boolean"' in html
+    assert "postCamera({ detecting: Boolean(nextDetecting) }" in html

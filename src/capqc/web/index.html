@@ -540,6 +540,10 @@
             </div>
             <button type="button" class="btn btn-main" id="cameraStartBtn">Start checking</button>
           </div>
+          <div class="camera-row" id="cameraDetectRow">
+            <button type="button" class="btn btn-quiet" id="cameraDetectBtn">Stop detecting</button>
+            <span class="camera-zoom-text" id="cameraDetectText" hidden>Detection is off</span>
+          </div>
           <div class="camera-error" id="cameraError" aria-live="polite" hidden></div>
         </div>
       </section>
@@ -666,6 +670,8 @@
         cameraZoomInBtn: document.getElementById("cameraZoomInBtn"),
         cameraZoomResetBtn: document.getElementById("cameraZoomResetBtn"),
         cameraStartBtn: document.getElementById("cameraStartBtn"),
+        cameraDetectBtn: document.getElementById("cameraDetectBtn"),
+        cameraDetectText: document.getElementById("cameraDetectText"),
         cameraError: document.getElementById("cameraError"),
         resultBanner: document.getElementById("resultBanner"),
         resultSymbol: document.getElementById("resultSymbol"),
@@ -790,7 +796,10 @@
         var status = String(data.status || "NONE").toUpperCase();
         var message = data.message ? String(data.message) : "";
 
-        if (isAdjusting()) {
+        if (isDetectingOff()) {
+          showAlert("");
+          setBanner("NEUTRAL", SYMBOLS.NONE, "STOPPED", "Detection is off. Press Start detecting");
+        } else if (isAdjusting()) {
           showAlert("");
           setBanner("NEUTRAL", SYMBOLS.NONE, "ADJUST", message || "Adjust the camera");
         } else if (err.length > 0) {
@@ -958,8 +967,19 @@
         );
       }
 
+      function parseDetecting(data) {
+        if (data && typeof data.detecting === "boolean") {
+          return data.detecting;
+        }
+        return true;
+      }
+
       function isAdjusting() {
         return Boolean(cameraState && cameraState.adjusting);
+      }
+
+      function isDetectingOff() {
+        return Boolean(cameraState && cameraState.detecting === false);
       }
 
       function clearPendingZoom() {
@@ -1000,6 +1020,18 @@
           els.cameraZoomReadout.textContent = zoomText;
         }
 
+        if (cameraState.detecting === false) {
+          els.cameraDetectBtn.textContent = "Start detecting";
+          els.cameraDetectBtn.className = "btn btn-main";
+          els.cameraDetectText.textContent = "Detection is off";
+          els.cameraDetectText.hidden = false;
+        } else {
+          els.cameraDetectBtn.textContent = "Stop detecting";
+          els.cameraDetectBtn.className = "btn btn-quiet";
+          els.cameraDetectText.textContent = "";
+          els.cameraDetectText.hidden = true;
+        }
+
         if (cameraError) {
           els.cameraError.textContent = cameraError;
           els.cameraError.hidden = false;
@@ -1011,11 +1043,12 @@
 
       function hideCamera() {
         var wasAdjusting = isAdjusting();
+        var wasDetectingOff = isDetectingOff();
         cameraState = null;
         cameraError = "";
         clearPendingZoom();
         renderCamera();
-        if (wasAdjusting !== isAdjusting()) {
+        if (wasAdjusting !== isAdjusting() || wasDetectingOff !== isDetectingOff()) {
           refreshBannerIfConnected();
         }
       }
@@ -1078,17 +1111,19 @@
             return;
           }
           var wasAdjusting = isAdjusting();
+          var wasDetectingOff = isDetectingOff();
           var keepZoom = zoomTimer !== null || pendingZoom !== null || zoomInFlight;
           var nextMin = (typeof data.min_zoom === "number" && isFinite(data.min_zoom)) ? data.min_zoom : 1.0;
           var nextMax = (typeof data.max_zoom === "number" && isFinite(data.max_zoom)) ? data.max_zoom : 5.0;
           cameraState = {
             adjusting: data.adjusting,
+            detecting: parseDetecting(data),
             zoom: (keepZoom && cameraState) ? cameraState.zoom : data.zoom,
             min_zoom: nextMin,
             max_zoom: nextMax
           };
           renderCamera();
-          if (wasAdjusting !== isAdjusting()) {
+          if (wasAdjusting !== isAdjusting() || wasDetectingOff !== isDetectingOff()) {
             refreshBannerIfConnected();
           }
         }).catch(function (err) {
@@ -1122,18 +1157,20 @@
             return;
           }
           var wasAdjusting = isAdjusting();
+          var wasDetectingOff = isDetectingOff();
           var prevMin = cameraState ? cameraState.min_zoom : 1.0;
           var prevMax = cameraState ? cameraState.max_zoom : 5.0;
           cameraSeq += 1;
           cameraError = "";
           cameraState = {
             adjusting: data.adjusting,
+            detecting: parseDetecting(data),
             zoom: data.zoom,
             min_zoom: (typeof data.min_zoom === "number" && isFinite(data.min_zoom)) ? data.min_zoom : prevMin,
             max_zoom: (typeof data.max_zoom === "number" && isFinite(data.max_zoom)) ? data.max_zoom : prevMax
           };
           renderCamera();
-          if (wasAdjusting !== isAdjusting()) {
+          if (wasAdjusting !== isAdjusting() || wasDetectingOff !== isDetectingOff()) {
             refreshBannerIfConnected();
           }
         }).catch(function () {
@@ -1183,6 +1220,13 @@
         postCamera(body, zSeq);
       }
 
+      function setDetecting(nextDetecting) {
+        if (!cameraState) {
+          return;
+        }
+        postCamera({ detecting: Boolean(nextDetecting) }, cameraZoomSeq);
+      }
+
       function pollStateAndCamera() {
         fetchState();
         fetchCamera();
@@ -1194,6 +1238,13 @@
 
       els.cameraStartBtn.addEventListener("click", function () {
         setAdjusting(false);
+      });
+
+      els.cameraDetectBtn.addEventListener("click", function () {
+        if (!cameraState) {
+          return;
+        }
+        setDetecting(cameraState.detecting === false);
       });
 
       els.cameraZoomOutBtn.addEventListener("click", function () {
