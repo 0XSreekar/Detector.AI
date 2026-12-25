@@ -70,4 +70,6 @@ def load_config(path: Optional[Union[str, Path]] = None) -> dict:
         raise ConfigError(f"Settings file is empty: {path}")
     check(cfg)
     cfg["lids"]["model"] = str(ROOT / cfg["lids"]["model"])
+    if "rating_net" in cfg["capacitor"]:
+        cfg["capacitor"]["rating_net"] = str(ROOT / cfg["capacitor"]["rating_net"])
     return cfg

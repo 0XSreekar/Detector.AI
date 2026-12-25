@@ -42,8 +42,17 @@ def test_drawn_scenes():
 
 def test_box_half_in_view_is_not_judged():
     look = SceneDetector(load_config()).look
-    assert look(box(WHITE, x=1000)) is None
-    assert look(box(WHITE, x=1500)) is None
+    for x in (1000, 1500):  # without print it could also be a white floor, so the belt stays empty
+        assert look(box(WHITE, x=x)) in (None, Scene.EMPTY)
+
+
+def test_white_floor_beside_the_belt_does_not_stop_the_reading():
+    image = np.full((720, 1280, 3), (35, 30, 28), np.uint8)
+    image[:, 900:] = 225
+    look = SceneDetector(load_config()).look
+    assert look(image) is Scene.EMPTY
+    cv2.rectangle(image, (300, 300), (470, 390), (225, 225, 225), -1)
+    assert look(image) is Scene.CAPACITOR
 
 
 def test_scene_changes_only_after_settle_frames():

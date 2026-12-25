@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
-from capqc.contracts import Frame, Status
+from capqc.contracts import Frame, Status, TextLine
 from capqc.sticker_reader import StickerReader
 
 STICKER = "sticker_2.50_qty50.jpg"
@@ -105,3 +105,107 @@ def test_frames_that_disagree_are_amber(cfg, fake, make_line):
         results.append(reader.update(Frame(np.zeros((60, 100, 3), np.uint8), i, i / 30)))
     assert results[:4] == [None] * 4
     assert (results[4].status, results[4].reason) == (Status.AMBER, "Frames disagree")
+
+
+@pytest.mark.parametrize("leaving", [False, True])
+@pytest.mark.parametrize("partial", [False, True])
+def test_patient_deadline_and_finish(cfg, fake, make_line, leaving, partial):
+    cfg["sticker"]["give_up_frames"] = 10
+    primary = fake()
+    reader = StickerReader(cfg, primary)
+    image = np.zeros((60, 100, 3), np.uint8)
+    assert not play(reader, image, 4) and reader.finish() is None
+    if partial:
+        primary.lines = [make_line("2.50 MFD")]
+    assert not play(reader, image, 1)
+    primary.lines = []
+    if leaving:
+        result = reader.finish()
+    else:
+        assert not play(reader, image, 4)
+        (result,) = play(reader, image, 1)
+    assert (result.status, result.sticker_found) == (Status.RED, partial)
+    assert result.reason == ("Unreadable sticker" if partial else "No sticker")
+    assert reader.finish() is None and not play(reader, image, 2)
+
+
+def test_patience_counts_only_complete_pairs(cfg, fake, make_line):
+    cfg["sticker"]["give_up_frames"] = 30
+    primary = fake()
+    reader = StickerReader(cfg, primary)
+    image = np.zeros((60, 100, 3), np.uint8)
+    assert not play(reader, image, 10)
+    primary.lines = [make_line("QTY: 50")]
+    assert not play(reader, image, 6)
+    primary.lines.append(make_line("2.50 MFD"))
+    assert not play(reader, image, 3)
+    assert play(reader, image, 1)[0].status is Status.GREEN
+    assert reader.finish() is None
+    reader.reset()
+    primary.lines[0] = make_line("QTY: 40")
+    assert not play(reader, image, 3)
+    primary.lines[0] = make_line("QTY: 50")
+    assert not play(reader, image, 11)  # even eight votes are below 80%
+    assert play(reader, image, 1)[0].quantity == 50
+
+
+def test_second_cut_can_veto_but_never_replace_a_rating(cfg, fake, make_line):
+    cfg["sticker"]["give_up_frames"] = 10
+    image = np.zeros((60, 100, 3), np.uint8)
+    primary = fake(make_line("2.30 MFD"), [make_line("2.50 MFD"), make_line("QTY: 50")])
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 2)
+    primary.line = make_line("2.50 MFD")
+    assert not play(reader, image, 7)
+    (result,) = play(reader, image, 1)
+    assert (result.status, result.rating_value) == (Status.GREEN, Decimal("2.50"))
+
+
+def test_conflict_requires_double_votes_and_a_clear_reverse_view(cfg, fake, make_line):
+    cfg["sticker"]["give_up_frames"] = 12
+    good = [make_line("2.50 MFD"), make_line("QTY: 50")]
+    other = [make_line("3.15 MFD"), good[1]]
+    primary = fake()
+    image = np.zeros((60, 100, 3), np.uint8)
+    image[0, 0] = 255
+    primary.read = lambda view: good if view[0, 0, 0] else other
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 7)
+    assert reader.finish().reason == "Two different stickers"
+    reader.reset()
+    assert not play(reader, image, 8)  # still two stickers
+    other.clear()
+    assert play(reader, image, 1)[0].status is Status.GREEN
+    reader.reset()
+    other.append(make_line("3.15 MFD"))
+    assert not play(reader, image, 4)
+    other.clear()
+    assert not play(reader, image, 3)
+    assert play(reader, image, 1)[0].status is Status.GREEN
+
+
+@pytest.mark.parametrize("turn,scale,blur", [(1, 0.56, 1), (3, 0.56, 1), (0, 0.94, 7)])
+def test_small_or_moving_sticker(cfg, primary, sample, turn, scale, blur):
+    photo = sample(STICKER)
+    box = cv2.resize(np.rot90(photo, turn), None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    image = np.full((2160, 3840, 3), np.median(photo[:40].reshape(-1, 3), axis=0), np.uint8)
+    h, w = box.shape[:2]
+    y, x = (2160 - h) // 2, (3840 - w) // 2
+    image[y : y + h, x : x + w] = box
+    image = cv2.blur(cv2.GaussianBlur(image, (0, 0), 0.8), (blur, 1))
+    cfg["sticker"].update(agree=1, frames=1)
+    reader = StickerReader(cfg, primary)
+    (result,) = play(reader, image, 1)
+    assert (result.status, result.rating_value, result.quantity) == (Status.GREEN, Decimal("2.50"), 50)
+    assert reader.overlays()
+    assert all(x <= px <= x + w and y <= py <= y + h for o in reader.overlays() for px, py in o.points)
+
+
+@pytest.mark.parametrize("reading,x", [("2.30", 1199), ("2.51", 1236)])
+def test_high_confidence_glare_is_not_a_vote(cfg, fake, make_line, sample, reading, x):
+    image = sample(STICKER)[550:750, 1100:1900].copy()
+    image[18:90, x - 1100 : x - 1090] = 235
+    line = TextLine(reading + " MFD", 0.99, np.array([[19, 25], [365, 18], [367, 83], [20, 91]], np.float32))
+    reader = StickerReader(cfg, fake(line, [line, make_line("QTY: 50")]))
+    (result,) = play(reader, image, 6)
+    assert (result.status, result.rating_value) == (Status.AMBER, None)

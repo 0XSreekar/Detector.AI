@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from capqc.config import load_config
 from capqc.contracts import AppState, CapacitorRead, Frame, ModelMissing, Overlay, Scene, SourceError, Status
+from capqc import rating_net
 from capqc.loose_count import LooseCounter, words
 from capqc.scene import SceneDetector
 from capqc.session import BoxSession
@@ -143,10 +144,10 @@ class Pipeline:
         seen = self._scenes.seen
         if seen in _BOXES and seen is scene:
             overlays = self._count_lids(frame) if scene is Scene.OPEN_BOX else self._read_sticker(frame)
-        elif seen in _BELT and scene in _BELT:
+        elif scene in _BELT and (seen in _BELT or seen is None):  # None: the belt moves on while a box comes in
             overlays = self._read_capacitors(frame)
-        elif seen is None:
-            overlays = [Overlay("text", ((40, 80),), Status.NONE, "Item is not fully in view")]
+        if seen is None:
+            overlays = [*overlays, Overlay("text", ((40, 80),), Status.NONE, "Item is not fully in view")]
         self._publish(frame, overlays, *self._inset)
 
     def _flush_capacitors(self, frame: Frame) -> None:
@@ -156,6 +157,8 @@ class Pipeline:
             self._read_capacitors(nothing)
 
     def _enter(self, scene: Scene) -> None:
+        if self._scene is Scene.CLOSED_BOX and not self._label_done:
+            self._judge_label(self._stickers.finish())  # the box moved on while its sticker was still being read
         if scene in _BELT:
             self._belt_seen = True
             if self._scene in _BOXES:
@@ -290,21 +293,24 @@ class Pipeline:
     def _read_sticker(self, frame: Frame):
         if self._label_done:
             return self._stickers.overlays()
-        label = self._stickers.update(frame)
-        if label is not None:
-            self._label_done = True
-            verdict = self.session.add_label(label)
-            if verdict is None:
-                reds = self.session.capacitor_reds
-                self._state.update(
-                    label=label, status=Status.RED if reds else Status.AMBER,
-                    message=". ".join([*reds, "Box was not counted. Show the open box, then the closed box"]))
-            else:
-                self._state.add_verdict(verdict)
-                self._state.update(
-                    label=label, verdict=verdict, status=verdict.status,
-                    message=". ".join(verdict.reasons), run_rating=None, capacitors_read=0)
+        self._judge_label(self._stickers.update(frame))
         return self._stickers.overlays()
+
+    def _judge_label(self, label) -> None:
+        if label is None:
+            return
+        self._label_done = True
+        verdict = self.session.add_label(label)
+        if verdict is None:
+            reds = self.session.capacitor_reds
+            self._state.update(
+                label=label, status=Status.RED if reds else Status.AMBER,
+                message=". ".join([*reds, "Box was not counted. Show the open box, then the closed box"]))
+        else:
+            self._state.add_verdict(verdict)
+            self._state.update(
+                label=label, verdict=verdict, status=verdict.status,
+                message=". ".join(verdict.reasons), run_rating=None, capacitors_read=0)
 
     def _publish(self, frame: Frame, overlays, inset: Optional[np.ndarray] = None, caption: str = "") -> None:
         self._marks = overlays, inset, caption
@@ -360,7 +366,7 @@ def build(cfg: dict, state: AppState) -> Pipeline:
         counter = None
         state.update(error=str(error))
     loose = LooseCounter(lids.loose, find_lying) if trained and counter else None
-    return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup), counter, StickerReader(cfg, primary, backup),
+    return Pipeline(cfg, state, CapacitorReader(cfg, primary, backup, rating_net=rating_net.load(cfg)), counter, StickerReader(cfg, primary, backup),
                     # Its own reader: it runs beside the main loop.
                     close_up=CloseUpReader(CloseUp(cfg, *[PrimaryReader(cfg["capacitor"]["reader"])] * 2)), loose=loose)
 
@@ -441,10 +447,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Capacitor QC, live")
     parser.add_argument("--config", help="settings file, default config/config.yaml")
     parser.add_argument("--source", help='"phone", or a video or image file. Default: capture.source')
+    parser.add_argument("--fast", action="store_true",
+                        help="phone camera at 120 pictures a second: less blur of moving items, darker picture")
+    parser.add_argument("--light", action="store_true", help="switch the phone's light on")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     cfg = load_config(args.config)
+    if args.fast:
+        cfg["capture"].update(fps=120, high_speed=True)
+    if args.light:
+        cfg["capture"]["torch"] = True
     state = AppState()
     stop = threading.Event()
     source = args.source or cfg["capture"]["source"]

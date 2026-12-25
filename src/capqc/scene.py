@@ -68,18 +68,23 @@ class SceneDetector:
         count, labels, stats, _ = cv2.connectedComponentsWithStats(body)
         if count < 2:
             return Scene.EMPTY
-        biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        area = stats[biggest, cv2.CC_STAT_AREA] / body.size
-        region = labels == biggest
-        border = np.concatenate([region[0], region[-1], region[:, 0], region[:, -1]])
-        cut_off = border.mean() > _EDGE_SHARE
-
-        n_brown, n_white = np.count_nonzero(brown[region]), np.count_nonzero(white[region])
-        opened = n_brown / max(1, n_brown + n_white) >= _BROWN_SHARE_OPEN
+        items = sorted(range(1, count), key=lambda i: -stats[i, cv2.CC_STAT_AREA])
+        while items:
+            area = stats[items[0], cv2.CC_STAT_AREA] / body.size
+            region = labels == items[0]
+            border = np.concatenate([region[0], region[-1], region[:, 0], region[:, -1]])
+            cut_off = border.mean() > _EDGE_SHARE
+            n_brown, n_white = np.count_nonzero(brown[region]), np.count_nonzero(white[region])
+            opened = n_brown / max(1, n_brown + n_white) >= _BROWN_SHARE_OPEN
+            if opened or not cut_off or area < self._cfg["box_min_area"] / 2 or _has_box_print(region, hsv):
+                break
+            items.pop(0)  # a white floor or wall beside the belt, or a box of which no print is in view yet
+        if not items:
+            return Scene.EMPTY
         if area >= self._cfg["box_min_area"] or not opened and area >= _SIDE_MIN_AREA and _has_box_print(region, hsv):
             return Scene.OPEN_BOX if opened else None if cut_off else Scene.CLOSED_BOX
         if area >= self._cfg["box_min_area"] / 2 and cut_off:
             return None  # a box moving in or out, or an arm
         # a capacitor is white; a brown blob alone is not one
-        whites = [np.count_nonzero(white[labels == i]) / body.size for i in range(1, count)]
+        whites = [np.count_nonzero(white[labels == i]) / body.size for i in items]
         return Scene.CAPACITOR if max(whites) >= _CAPACITOR_MIN_AREA else Scene.EMPTY

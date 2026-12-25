@@ -6,7 +6,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -24,6 +24,7 @@ PRINT_LINES = 3  # fewer lines than this is not a printed side
 DISAGREE = "Readers disagree"
 TOUCHING = "Capacitors are touching"
 DAMAGED = "Rating is damaged, covered or not ours"
+SLOW_EVERY = 3  # pictures. With `find`, at most one slow search in this many
 FINAL = (DISAGREE, DAMAGED)
 AREA_BY_LENGTH = 0.44  # one capacitor covers 0.44 x length x length, and
 AREA_BY_RADIUS = 8.5  # 8.5 x radius x radius of the largest circle inside it. Measured on our photos
@@ -73,6 +74,7 @@ _SHAPES = cv2.imdecode(
 ).astype(np.float32).reshape(-1, SHAPE_ROWS, SHAPE_COLS)  # fmt: skip
 
 Zone = Tuple[float, float, float, float]  # left, top, right, bottom as shares of the body
+RatingNet = Callable[[np.ndarray], Optional[Tuple[str, float]]]
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,7 @@ class _Body:
     corners: np.ndarray
     area: float
     touching: bool = False  # several capacitors in one shape. Never read
+    dim: bool = False
 
 
 @dataclass
@@ -97,16 +100,30 @@ class _Track:
     heading: Optional[float] = None  # angle at which the print is upright
     zone: Optional[Zone] = None
     votes: List[Tuple[Optional[str], float]] = field(default_factory=list)
+    normal_ratings: Set[str] = field(default_factory=set)  # ratings confirmed by the ink check
     doubt: str = ""
+    last_doubt: str = ""
+    contradiction: bool = False  # a later clear picture does not cancel the need for twice the votes
     used_backup: bool = False
+    detailed: bool = False  # the text finder has had its one look for voltage, tolerance and date
     details: ParsedCapacitor = field(default_factory=ParsedCapacitor)
     result: Optional[CapacitorRead] = None
 
 
 class CapacitorReader:
-    def __init__(self, cfg: dict, primary: TextReader, backup: TextReader, finder: Optional[TextReader] = None) -> None:
+    def __init__(
+        self,
+        cfg: dict,
+        primary: TextReader,
+        backup: TextReader,
+        finder: Optional[TextReader] = None,
+        rating_net: Optional[RatingNet] = None,
+    ) -> None:
         self._cfg = cfg["capacitor"]
-        self._ratings = cfg["ratings"]
+        self._give_up = self._cfg.get("give_up_frames")
+        self._ratings = self._cfg["ratings"] if "ratings" in self._cfg else cfg["ratings"]
+        self._rating_net = rating_net
+        self._locate = getattr(rating_net, "find", None)  # heading and zone in a few ms, also on blur
         self._primary = primary
         self._backup = backup
         self._finder = finder or PrimaryReader(self._cfg["finder"])
@@ -117,24 +134,33 @@ class CapacitorReader:
         self._tracks: List[_Track] = []
         self._belt = np.zeros(2)  # last measured speed. Everything on the belt moves together
         self._one = 0.0  # area of the last capacitor that was read
+        self._picture = 0
+        self._slow_at = -SLOW_EVERY  # picture of the last slow search next to `find`
 
     def update(self, frame: Frame) -> List[CapacitorRead]:
+        self._picture += 1
         self._follow(self._find(frame.image), frame.timestamp)
         results = []
         searched = False
-        for track in self._tracks:
+        tracks = self._tracks
+        if self._give_up is not None and len(tracks) > 1:
+            # A blank capacitor must not take every slow search while the next one goes by.
+            tracks = sorted(tracks, key=lambda t: len(t.votes))
+        for track in tracks:
             if track.result is None:
                 if track.missed == 0 and track.new:
                     continue  # the first read is slow. Without the speed the capacitor would be lost after it
                 if track.missed == 0:
-                    if track.zone is None and not track.body.touching:
+                    if track.zone is None and not track.body.touching and self._locate is None:
                         if searched:
                             continue  # one slow search per frame, so the others are not lost meanwhile
                         searched = True
+                    seen = len(track.votes)
                     self._read(track, frame.image)
-                    self._decide(track)
+                    if len(track.votes) > seen:  # a skipped slow search is no vote
+                        self._decide(track)
                 elif track.missed >= self._cfg["lost_after_frames"] and not track.body.touching:
-                    self._finish(track, Status.AMBER, None, "Left the view before it was read")
+                    self._finish(track, Status.AMBER, None, track.last_doubt or "Left the view before it was read")
                 if track.result is not None:
                     results.append(track.result)
         self._tracks = [t for t in self._tracks if t.missed < self._cfg["lost_after_frames"]]
@@ -159,13 +185,23 @@ class CapacitorReader:
         scale = FIND_SIZE / max(image.shape[:2])
         small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-        white = self._white(hsv, self._cfg["white_min_value"])
+        limit = self._white_limit(small, hsv)
+        if limit is None:
+            return []
+        raw = self._white(hsv, limit)
+        white = self._outline(raw)
         height, width = white.shape
         bodies = []
         for contour in cv2.findContours(white, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             x, y, w, h = cv2.boundingRect(contour)
             if x <= 1 or y <= 1 or x + w >= width - 1 or y + h >= height - 1:
                 continue  # cut off by the edge
+            # Closing can join spots or petals. Check the original white inside the outline before
+            # counting even a touching group. On small bodies the print hardly survives the reduction.
+            inside = cv2.drawContours(np.zeros((h, w), np.uint8), [contour], -1, 255, -1, offset=(-x, -y))
+            coverage = cv2.mean(raw[y : y + h, x : x + w], mask=inside)[0] / 255
+            if coverage < (0.94 if max(w, h) < 100 else 0.80):
+                continue
             rect = cv2.minAreaRect(contour)
             (center, (length, thick), angle) = rect
             if length < thick:
@@ -173,20 +209,50 @@ class CapacitorReader:
             if not thick:
                 continue
             area = cv2.contourArea(contour) / scale**2
-            touching = self._is_touching(contour, area, length / thick, area * scale**2 / (length * thick), scale, hsv)
-            if touching or self._cfg["aspect_min"] <= length / thick <= self._cfg["aspect_max"]:
+            aspect = length / thick
+            fill = area * scale**2 / (length * thick)
+            touching = self._is_touching(contour, area, aspect, fill, scale, hsv, limit)
+            if touching or (fill >= 0.81 and self._cfg["aspect_min"] <= aspect <= self._cfg["aspect_max"]):
                 corners = cv2.boxPoints(rect) / scale
-                body = _Body(np.array(center) / scale, length / scale, thick / scale, angle, corners, area, touching)
+                dim = limit < self._cfg["white_min_value"]
+                body = _Body(np.array(center) / scale, length / scale, thick / scale, angle, corners, area, touching, dim)
                 bodies.append(body)
         return bodies
 
+    def _white_limit(self, small: np.ndarray, hsv: np.ndarray) -> Optional[float]:
+        """Measure the belt and the bright neutral parts on the small picture, ignoring isolated highlights."""
+        # A dark blue belt can have a high peak channel. Use luminance for the belt.
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        values = cv2.calcHist([gray], [0], None, [256], [0, 256]).cumsum()
+        belt = int(values.searchsorted(values[-1] / 2))
+        neutral = cv2.inRange(hsv, (0, 0, 0), (180, self._cfg["white_max_saturation"], 255))
+        counts = cv2.calcHist([hsv], [2], neutral, [256], [0, 256]).ravel()
+        counts[: belt + 20] = 0
+        above = counts.cumsum()
+        if above[-1] < 500:  # less than the core of even the smallest body after opening
+            return None
+        bright = int(above.searchsorted(above[-1] - 500, side="right"))
+        if bright < belt + 30:
+            return None
+        # Include the darker half of a shaded body, without lowering the limit for a few lines of ink.
+        ceiling = self._cfg["white_min_value"]
+        shade = int(above.searchsorted(above[-1] * 0.45))
+        paper = shade if shade < min(ceiling, 0.66 * bright) else bright
+        return min(ceiling, max(belt + 20, 0.66 * paper))
+
     def _white(self, hsv: np.ndarray, min_value: float) -> np.ndarray:
         white = cv2.inRange(hsv, (0, 0, min_value), (180, self._cfg["white_max_saturation"], 255))
+        # On cardboard most of the supposed white is tinted. Separate the neutral paper before closing gaps.
+        neutral = cv2.inRange(hsv, (0, 0, min_value), (180, 40, 255))
+        return neutral if cv2.countNonZero(neutral) * 2 < cv2.countNonZero(white) else white
+
+    @staticmethod
+    def _outline(white: np.ndarray) -> np.ndarray:
         return cv2.morphologyEx(cv2.morphologyEx(white, cv2.MORPH_CLOSE, CLOSE), cv2.MORPH_OPEN, OPEN)
 
-    def _single_in_shade(self, contour: np.ndarray, hsv: np.ndarray) -> bool:
+    def _single_in_shade(self, contour: np.ndarray, hsv: np.ndarray, limit: float) -> bool:
         """In weak light the dark side of one capacitor is lost, and the rest has an odd shape. Look again, less strict."""
-        softer = self._white(hsv, 0.7 * self._cfg["white_min_value"])
+        softer = self._outline(self._white(hsv, 0.7 * limit))
         middle = cv2.minAreaRect(contour)[0]
         for shape in cv2.findContours(softer, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
             if cv2.pointPolygonTest(shape, middle, False) >= 0:
@@ -196,7 +262,7 @@ class CapacitorReader:
         return False
 
     def _is_touching(
-        self, contour: np.ndarray, area: float, aspect: float, fill: float, scale: float, hsv: np.ndarray
+        self, contour: np.ndarray, area: float, aspect: float, fill: float, scale: float, hsv: np.ndarray, limit: float
     ) -> bool:
         """Clearly larger than one capacitor, and not the shape of one. `fill` is the share of the rectangle covered."""
         smallest = AREA_BY_LENGTH * self._cfg["min_length_px"] ** 2
@@ -209,7 +275,7 @@ class CapacitorReader:
             return area >= 1.2 * math.pi * circle  # side by side. A round end is one circle
         if aspect > self._cfg["aspect_max"] or fill < 0.75:
             # end to end, or at an angle
-            return area >= 1.2 * AREA_BY_RADIUS * circle and not self._single_in_shade(contour, hsv)
+            return area >= 1.2 * AREA_BY_RADIUS * circle and not self._single_in_shade(contour, hsv, limit)
         # shortcut: four in a perfect row look like one, so they are only caught after a first capacitor was read
         return bool(self._one) and area >= 2.5 * self._one
 
@@ -246,7 +312,11 @@ class CapacitorReader:
         size = (self._cfg["read_length_px"], round(body.width * scale))
         turn = cv2.getRotationMatrix2D(tuple(body.center), angle, scale)
         turn[:, 2] += np.array(size) / 2 - body.center
-        return cv2.warpAffine(image, turn, size, flags=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+        cut = cv2.warpAffine(image, turn, size, flags=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+        peak = int(cut.max())
+        if 0 < peak < 215:
+            cut = cv2.convertScaleAbs(cut, alpha=245 / peak)
+        return cut
 
     def _read(self, track: _Track, image: np.ndarray) -> None:
         """Adds one vote. No rating, or any doubt about it, is an empty vote."""
@@ -262,8 +332,8 @@ class CapacitorReader:
         angle = body.angle
         if track.heading is not None and math.cos(math.radians(angle - track.heading)) < 0:
             angle += 180
+        cut = self._cut(image, body, angle)
         if track.zone is not None:
-            cut = self._cut(image, body, angle)
             rating, confidence = self._read_zone(track, cut, track.zone)
             if rating is not None:
                 track.heading = angle
@@ -272,36 +342,125 @@ class CapacitorReader:
             if track.doubt in FINAL:  # a clear contradiction, so no second try in the same frame
                 track.votes.append((None, 0.0))
                 return
-        track.zone = None
         doubt = "Print not visible"
+        if self._give_up is not None and track.zone is not None:
+            doubt = track.doubt
+        tried, track.zone = track.zone is not None, None
+        cuts = {angle: cut}
+        if self._locate is not None:
+            cuts[angle + 180] = self._cut(image, body, angle + 180)
+            sure = self._sure_way(cuts)
+            if sure is not None:
+                self._read_found(track, image, body, angle, cuts, *sure)
+                return
+            if not self._due():
+                if tried:
+                    track.votes.append((None, 0.0))
+                return
+        if self._search(track, image, body, angle, cuts, doubt):
+            return
+        if self._rating_net is not None and track.doubt not in FINAL:
+            if self._ask(track, [c for w, c in cuts.items() if track.heading is None or w == angle]):
+                return
+        track.votes.append((None, 0.0))
+
+    def _search(
+        self, track: _Track, image: np.ndarray, body: _Body, angle: float, cuts: Dict[float, np.ndarray], doubt: str
+    ) -> bool:
+        """The mark, then the slow reader. True if it gave a normal vote, else the doubt is left on the track."""
         best: Tuple[float, float, List[TextLine]] = (0.0, angle, [])
         for way in (angle, angle + 180) if track.heading is None else (angle,):
-            lines = self._finder.read(self._cut(image, body, way))
+            if way not in cuts:
+                cuts[way] = self._cut(image, body, way)
+            lines = self._finder.read(cuts[way])
             best = max(best, (sum(line.confidence for line in lines), way, lines), key=lambda found: found[0])
-            if self._read_above_mark(track, image, way, lines):
-                return
+            if self._read_above_mark(track, cuts[way], way, lines):
+                return True
             doubt = track.doubt or doubt
             if doubt in FINAL:
                 break
         _, way, lines = best
         if len(lines) >= PRINT_LINES and doubt not in FINAL:  # there is print, but the fast finder missed the mark
-            if self._read_above_mark(track, image, way, self._primary.read(self._cut(image, body, way))):
-                return
+            if self._read_above_mark(track, cuts[way], way, self._primary.read(cuts[way])):
+                return True
             doubt = track.doubt or "Print unclear"
         track.doubt = doubt
-        track.votes.append((None, 0.0))
+        return False
 
-    def _read_above_mark(self, track: _Track, image: np.ndarray, way: float, lines: List[TextLine]) -> bool:
+    def _due(self) -> bool:
+        """Takes the turn of the slow search, if it is free."""
+        if self._picture - self._slow_at < SLOW_EVERY:
+            return False
+        self._slow_at = self._picture
+        return True
+
+    def _ask(self, track: _Track, cuts: List[np.ndarray]) -> bool:
+        """The trained reader's own reading. True if it gave a vote."""
+        track.used_backup = True
+        answers = [answer for cut in cuts if (answer := self._rating_net(cut)) is not None]
+        if len(answers) != 1:
+            return False
+        rating, confidence = answers[0]
+        if rating not in self._ratings:
+            track.doubt = "Unknown rating, look again"
+        elif any(r is not None and r != rating for r, _ in track.votes):
+            track.doubt = DISAGREE
+        else:
+            track.votes.append((rating, confidence))
+            return True
+        return False
+
+    def _sure_way(self, cuts: Dict[float, np.ndarray]) -> Optional[Tuple[float, Zone]]:
+        """The heading and zone from `find`, or None if it is not sure which way is up."""
+        found = sorted(((*self._locate(cut), way) for way, cut in cuts.items()), key=lambda f: f[0], reverse=True)
+        (upright, zone, way), (other, _, _) = found
+        return (way, zone) if upright >= 0.8 and other <= 0.5 else None
+
+    def _read_found(
+        self,
+        track: _Track,
+        image: np.ndarray,
+        body: _Body,
+        angle: float,
+        cuts: Dict[float, np.ndarray],
+        way: float,
+        zone: Zone,
+    ) -> None:
+        """Reads where `find` says. The slow search follows, in its turn, while no normal reading is there."""
+        rating, confidence = self._read_zone(track, cuts[way], zone)
+        if rating is not None:
+            track.heading, track.zone = way, zone
+            track.votes.append((rating, confidence))
+        else:
+            answered = track.doubt not in FINAL and self._ask(track, [cuts[way]])
+            if track.doubt not in FINAL and not (answered and track.normal_ratings) and self._due():
+                alone = track.votes.pop() if answered else None
+                if self._search(track, image, body, angle, cuts, track.doubt):
+                    if alone and alone[0] != track.votes[-1][0]:
+                        track.votes[-1] = (None, 0.0)
+                        track.doubt, track.zone = DISAGREE, None
+                        track.normal_ratings.clear()
+                else:
+                    track.votes.append(alone if alone and track.doubt not in FINAL else (None, 0.0))
+            elif not answered:
+                track.votes.append((None, 0.0))
+        if track.votes[-1][0] is not None and not track.detailed:  # after the rating, so it never delays it
+            track.detailed, track.details = True, parse_capacitor(self._finder.read(cuts[way]))
+
+    def _read_above_mark(self, track: _Track, cut: np.ndarray, way: float, lines: List[TextLine]) -> bool:
         track.doubt = ""
         mark = next((line for line in lines if MARK.search(line.text)), None)
-        if mark is None:
-            return False
-        cut = self._cut(image, track.body, way)
-        zone = _zone_above(mark, cut.shape)
+        # Noise can make "5%" look like "15%". A clear MFD can still locate the same line.
+        weak_mark = mark is not None and mark.confidence < self._cfg["min_confidence"]
+        zone = _zone_at_unit(cut) if (track.body.dim or weak_mark) and len(lines) >= PRINT_LINES else None
+        if zone is None:
+            if mark is None:
+                return False
+            zone = _zone_above(mark, cut.shape)
         rating, confidence = self._read_zone(track, cut, zone)
         if rating is None:
             return False
-        track.heading, track.zone, track.details = way, zone, parse_capacitor(lines)
+        track.heading, track.zone, track.details, track.detailed = way, zone, parse_capacitor(lines), True
         track.votes.append((rating, confidence))
         return True
 
@@ -330,6 +489,7 @@ class CapacitorReader:
     def _checked(self, track: _Track, cut: np.ndarray, zone: Zone, read: ParsedCapacitor) -> Tuple[Optional[str], float]:
         """Both models can turn a 5 with a piece missing into a 0, so the ink itself must fit the rating too."""
         if _ink_fits(cut, zone, read.rating):
+            track.normal_ratings.add(read.rating)
             return read.rating, read.confidence
         track.doubt = DAMAGED
         return None, 0.0
@@ -339,12 +499,29 @@ class CapacitorReader:
     def _decide(self, track: _Track) -> None:
         ratings = Counter(rating for rating, _ in track.votes if rating is not None)
         rating, votes = ratings.most_common(1)[0] if ratings else (None, 0)
-        if votes >= self._cfg["agree"]:
+        needed = self._cfg["agree"]
+        limit = self._cfg["frames"]
+        reason = "Frames disagree" if len(ratings) > 1 else track.doubt
+        enough_share = True
+        if self._give_up is not None and not track.body.touching:
+            limit = self._give_up
+            if track.votes[-1][0] is None:
+                if track.doubt in FINAL:
+                    track.contradiction = True
+                if track.last_doubt in ("", "Print not visible") or track.doubt not in ("Print not visible", "Print unclear"):
+                    track.last_doubt = track.doubt
+            elif len(ratings) > 1:
+                track.last_doubt = "Frames disagree"
+            reason = track.last_doubt or "Not enough votes"
+            enough_share = votes >= 0.80 * sum(ratings.values())
+        if track.contradiction or (self._rating_net is not None and rating not in track.normal_ratings):
+            needed *= 2
+        if votes >= needed and enough_share:
             known = rating in self._ratings
             self._one = track.body.area
             self._finish(track, Status.GREEN if known else Status.RED, rating, "Rating read" if known else "Unknown rating")
-        elif len(track.votes) >= self._cfg["frames"]:
-            self._finish(track, Status.AMBER, None, "Frames disagree" if len(ratings) > 1 else track.doubt)
+        elif len(track.votes) >= limit:
+            self._finish(track, Status.AMBER, None, reason)
 
     def _finish(self, track: _Track, status: Status, rating: Optional[str], reason: str) -> None:
         ratings = Counter(r for r, _ in track.votes if r is not None)
@@ -375,6 +552,27 @@ def _zone_above(mark: TextLine, shape: Tuple[int, ...]) -> Zone:
     w, h, cx = x1 - x0, y1 - y0, (x0 + x1) / 2
     zone = ((cx - 0.98 * w) / width, (y0 - 1.75 * h) / height, (cx + 0.98 * w) / width, (y0 + 0.12 * h) / height)
     return tuple(float(min(1.0, max(0.0, share))) for share in zone)
+
+
+def _zone_at_unit(cut: np.ndarray) -> Optional[Zone]:
+    """Locate only the unit, never the digits. The usual readers and ink check still have to agree."""
+    scale = SHAPE_SCALES[1]
+    gray = cv2.cvtColor(cut, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, None, fx=1 / scale, fy=1 / scale, interpolation=cv2.INTER_AREA)
+    h, w = small.shape
+    if h < SHAPE_ROWS or w < SHAPE_COLS * 2:
+        return None
+    match = cv2.matchTemplate(small.astype(np.float32), -_SHAPES[-1], cv2.TM_CCOEFF_NORMED)
+    _, score, _, (x, y) = cv2.minMaxLoc(match)
+    if score < 0.82 or x < SHAPE_COLS:
+        return None
+    margin = 6
+    return (
+        max(0, x - SHAPE_COLS - margin) / w,
+        max(0, y - margin) / h,
+        min(w, x + SHAPE_COLS + margin) / w,
+        min(h, y + SHAPE_ROWS + margin) / h,
+    )
 
 
 def _ink_fits(cut: np.ndarray, zone: Zone, rating: str) -> bool:

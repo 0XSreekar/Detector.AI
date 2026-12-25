@@ -34,6 +34,9 @@ capacitor:
   aspect_min: 1.5          # length / width, measured 2.1 to 2.2 on our photos
   aspect_max: 2.8
   lost_after_frames: 10
+  give_up_frames: 60       # a moving capacitor is tried this often while it is in view, then it is AMBER
+  rating_net: "models/rating.pt"  # our trained reader for blurred labels. Without the file the app works without it
+  rating_net_confidence: 0.95
 
 lids:
   model: "models/lids.pt"
@@ -47,6 +50,7 @@ sticker:
   agree: 4
   min_confidence: 0.80
   no_sticker_frames: 5
+  give_up_frames: 40       # a moving sticker is tried this often while it is in view, then the box is Red
 
 scene:
   work_width: 640

@@ -26,6 +26,11 @@ class Fake:
     def reset(self):
         self.resets += 1
 
+    def finish(self):
+        return self.last
+
+    last = None  # the answer when the item leaves before `update` gave one
+
 
 class Line:
     def __init__(self, counter=True):
@@ -188,3 +193,10 @@ def test_alarm_without_a_counting_model():
     line.show(belt())
     line.show(box(BROWN))
     assert line.state.snapshot()["status"] == "RED" and len(line.alarms) == 1
+
+
+def test_sticker_is_judged_when_the_box_moves_on_before_it_was_read():
+    line = Line()
+    line.sticker.last = label(None, None, status=Status.RED, reason="Unreadable sticker")
+    state = line.box([cap()] * 2, count(), None)
+    assert state["verdict"]["status"] == "RED" and "sticker" in " ".join(state["verdict"]["reasons"]).lower()

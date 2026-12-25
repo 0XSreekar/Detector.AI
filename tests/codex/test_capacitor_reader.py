@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import cv2
 import numpy as np
 import pytest
@@ -41,6 +43,71 @@ def on_belt(reader, image, places, size=300, canvas=(1000, 1600)):
 
 
 # Real photos, real models
+
+
+@pytest.mark.parametrize("rating", BELT)
+@pytest.mark.parametrize("length", [290, 490])
+def test_belt_at_4k(reader, sample, rating, length):
+    photo = sample(f"belt_{rating}.jpg")
+    scale = length / body_of(reader, photo).length
+    patch = cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = patch.shape[:2]
+    belt = np.full((2160, 3840, 3), 30, np.uint8)
+    y, x = (2160 - h) // 2, (3840 - w) // 2
+    noise = np.random.default_rng(42).normal(0, 5, patch.shape).astype(np.int16)
+    for noisy in (False, True):
+        reader.reset()
+        results = []
+        # Start in weak light. Each of the four exposures must contribute a correct vote.
+        for i, light in enumerate((0.45, 0.45, 0.6, 0.8, 1.0)):
+            dim = cv2.convertScaleAbs(patch, alpha=light)
+            belt[y : y + h, x : x + w] = cv2.add(dim, noise, dtype=cv2.CV_8U) if noisy else dim
+            results += reader.update(Frame(belt, i, i / 60))
+            assert len(reader._tracks) == 1 and not reader._tracks[0].missed, (light, noisy)
+        assert [(r.status, r.rating, r.votes) for r in results] == [(Status.GREEN, rating, 4)], noisy
+
+
+def test_live_views_at_4k(reader, sample):
+    clean = cv2.resize(sample("../clean.jpg"), (3840, 2160))
+    (body,) = reader._find(clean)
+    assert not body.touching and np.linalg.norm(body.center - (1008, 996)) < 30
+    cloth = cv2.resize(sample("../cloth.jpg"), (3840, 2160))
+    assert reader._find(cloth) == []
+    assert play(reader, [cloth] * 7) == []
+
+
+def test_noisy_empty_belts_and_border_clutter(reader):
+    noise = np.random.default_rng(7).normal(0, 10, (720, 1280, 3)).astype(np.int16)
+    for level in (30, 90, 130):
+        assert reader._find(np.clip(level + noise, 0, 255).astype(np.uint8)) == []
+    image = np.full(noise.shape, 32, np.uint8)
+    image[:300, :550] = 220  # box
+    image[:, -180:] = 190  # tiles
+    for x in range(600, 900, 35):
+        for y in range(300, 470, 35):
+            cv2.circle(image, (x, y), 15, (220, 220, 220), -1)
+    assert reader._find(image) == []
+    assert play(reader, [image] * 7) == []
+
+
+def test_half_shade_and_cut_gain(reader):
+    image = np.full((720, 1280, 3), 40, np.uint8)
+    image[300:440, 400:550] = 210
+    image[300:440, 550:700] = 95
+    (body,) = reader._find(image)
+    assert not body.touching and body.length == pytest.approx(300, abs=5)
+    image[300:440, 400:550] = 125
+    cut = reader._cut(image, body, body.angle)
+    assert 200 < cut.max() < 250
+    assert image.max() == 125
+
+
+def test_printed_body_half_in_shade(reader, sample):
+    image = on_belt(reader, sample("belt_3.15.jpg"), [(1500, 970, 0)], size=290, canvas=(2160, 3840))
+    right = image[880:1060, 1500:1660]
+    right[:] = cv2.convertScaleAbs(right, alpha=0.45)
+    (body,) = reader._find(image)
+    assert not body.touching and body.length == pytest.approx(290, abs=10)
 
 
 @pytest.mark.parametrize("length", [None, 490, 350, 250])
@@ -293,3 +360,227 @@ def test_capacitor_that_leaves_too_early_is_amber(cfg, fake, make_line, sample, 
     empty = np.full((2576, 1190, 3), CLOTH, np.uint8)
     (result,) = play(reader, [sample("belt_2.50.jpg")] * 3 + [empty] * 12)
     assert (result.status, result.rating, result.frames) == (Status.AMBER, None, 2)
+
+
+# Longer reads and the trained helper
+
+
+@pytest.fixture
+def plain():
+    image = np.full((500, 800, 3), CLOTH, np.uint8)
+    cv2.rectangle(image, (250, 180), (550, 320), (240, 240, 240), -1)
+    cv2.circle(image, (300, 250), 15, CLOTH, -1)  # tells the two headings apart
+    return image
+
+
+@pytest.mark.parametrize("limit", [None, 15])
+def test_blank_stops_at_the_read_limit(cfg, fake, plain, limit):
+    if limit is not None:
+        cfg["capacitor"]["give_up_frames"] = limit
+    primary = fake()
+    primary.read = Mock(return_value=[])
+    finder = fake()
+    finder.read = Mock(return_value=[])
+    reader = CapacitorReader(cfg, primary, fake(), finder)
+    (result,) = play(reader, [plain] * 22)
+    assert (result.status, result.frames, result.reason) == (Status.AMBER, limit or 5, "Print not visible")
+    assert finder.read.call_count == 2 * result.frames
+    assert primary.read.call_count <= result.frames // 3
+
+
+def test_two_unreadable_capacitors_share_the_search(cfg, fake, plain):
+    cfg["capacitor"]["give_up_frames"] = 30
+    reader = CapacitorReader(cfg, fake(), fake(), fake())
+    pair = np.vstack([plain, plain])
+    empty = np.full_like(pair, CLOTH)
+    results = play(reader, [pair] * 11 + [empty] * cfg["capacitor"]["lost_after_frames"])
+    assert [(r.status, r.frames) for r in results] == [(Status.AMBER, 5)] * 2
+
+
+@pytest.mark.parametrize("rating, status", [("2.50", Status.GREEN), ("3.50", Status.RED)])
+def test_first_ten_reads_are_blurred(cfg, fake, make_line, monkeypatch, plain, rating, status):
+    cfg["capacitor"]["give_up_frames"] = 14
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: True)
+    finder = fake()
+    finder.read = Mock(side_effect=[[]] * 20 + [[make_line("+/-5%")]])  # two headings until print appears
+    primary = fake(make_line(f"{rating} MFD"))
+    reader = CapacitorReader(cfg, primary, fake(), finder)
+    (result,) = play(reader, [plain] * 25)
+    assert (result.status, result.rating, result.frames, result.votes) == (status, rating, 14, 4)
+    assert primary.calls == 4
+
+
+def test_leaves_with_last_useful_doubt(cfg, fake, make_line, plain):
+    cfg["capacitor"]["give_up_frames"] = 30
+    finder = fake()
+    finder.read = Mock(side_effect=[[make_line("+/-5%")]] + [[]] * 15)
+    reader = CapacitorReader(cfg, fake(make_line("250 MFD")), fake(), finder)
+    empty = np.full_like(plain, CLOTH)
+    assert play(reader, [plain] * 9 + [empty] * (cfg["capacitor"]["lost_after_frames"] - 1)) == []
+    (result,) = play(reader, [empty] * 3)
+    assert (result.status, result.frames, result.reason) == (Status.AMBER, 8, "Decimal point unclear")
+
+
+@pytest.mark.parametrize("patient, frames", [(False, 4), (True, 5)])
+def test_four_fifths_of_non_empty_votes(decide, cfg, patient, frames):
+    cfg["capacitor"]["agree"] = 3
+    if patient:
+        cfg["capacitor"]["give_up_frames"] = 20
+    result, _ = decide(["2.00 MFD"] + ["2.50 MFD"] * 4, "2.50 MFD")
+    assert (result.status, result.rating, result.frames, result.votes) == (Status.GREEN, "2.50", frames, frames - 1)
+
+
+@pytest.mark.parametrize("doubt", [capacitor_reader.DISAGREE, capacitor_reader.DAMAGED])
+@pytest.mark.parametrize("limit", [8, 12])
+def test_contradiction_blocks_helper_and_doubles_votes(cfg, fake, make_line, plain, monkeypatch, doubt, limit):
+    cfg["capacitor"]["give_up_frames"] = limit
+    damaged = doubt == capacitor_reader.DAMAGED
+    ink = Mock(side_effect=[not damaged] + [True] * 8)
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", ink)
+    first = make_line("2.50 MFD", 0.99 if damaged else 0.5)
+    primary = fake(lambda call: first if call == 1 else make_line("2.50 MFD"))
+    net = Mock(spec=[], side_effect=AssertionError("helper called on a contradiction or a good read"))
+    reader = CapacitorReader(cfg, primary, fake(make_line("2.00 MFD")), fake(lines=[make_line("5%")]), net)
+    (result,) = play(reader, [plain] * 15)
+    if limit == 8:
+        assert (result.status, result.reason, result.votes) == (Status.AMBER, doubt, 7)
+    else:
+        assert (result.status, result.rating, result.frames, result.votes) == (Status.GREEN, "2.50", 9, 8)
+
+
+def test_helper_alone_needs_twice_the_votes(cfg, fake, plain):
+    cfg["capacitor"]["give_up_frames"] = 20
+    net = Mock(spec=[], side_effect=[("2.50", 0.92), None] * 8)
+    reader = CapacitorReader(cfg, fake(), fake(), fake(), rating_net=net)
+    (result,) = play(reader, [plain] * 20)
+    assert (result.status, result.rating, result.frames, result.votes) == (Status.GREEN, "2.50", 8, 8)
+    assert result.used_backup and result.confidence == 0.92
+    first, second = [call.args[0] for call in net.call_args_list[:2]]
+    assert first.shape[1:] == (cfg["capacitor"]["read_length_px"], 3)
+    assert not np.array_equal(first, second)
+
+
+def test_helper_respects_short_window_and_configured_ratings(cfg, fake, plain):
+    cfg["capacitor"]["ratings"] = ["2.00"]
+    for rating, votes in [("2.00", 5), ("2.50", 0)]:
+        net = Mock(spec=[], side_effect=[(rating, 0.99), None] * 5)
+        reader = CapacitorReader(cfg, fake(), fake(), fake(), net)
+        (result,) = play(reader, [plain] * 10)
+        assert (result.status, result.frames, result.votes) == (Status.AMBER, 5, votes)
+
+
+@pytest.mark.parametrize(
+    "answer, other, reason",
+    [
+        ("2.50", ("2.50", 0.99), "Print not visible"),
+        ("2.50", ("2.00", 0.99), "Print not visible"),
+        ("3.50", None, "Unknown rating, look again"),
+    ],
+)
+def test_two_headings_or_unknown_helper_rating_never_vote(cfg, fake, plain, answer, other, reason):
+    cfg["capacitor"]["give_up_frames"] = 10
+    net = Mock(spec=[], side_effect=[(answer, 0.99), other] * 10)
+    reader = CapacitorReader(cfg, fake(), fake(), fake(), net)
+    (result,) = play(reader, [plain] * 15)
+    assert (result.status, result.rating, result.votes, result.reason) == (Status.AMBER, None, 0, reason)
+    assert net.call_count == 20
+
+
+@pytest.mark.parametrize("answer, status, votes", [("2.50", Status.GREEN, 4), ("2.00", Status.AMBER, 1)])
+def test_helper_with_known_heading(cfg, fake, make_line, monkeypatch, plain, answer, status, votes):
+    cfg["capacitor"]["give_up_frames"] = 10
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: True)
+    primary = fake(lambda call: make_line("2.50 MFD") if call == 1 else None)
+    net = Mock(spec=[], return_value=(answer, 0.95))
+    reader = CapacitorReader(cfg, primary, fake(), fake(lines=[make_line("5%")]), net)
+    (result,) = play(reader, [plain] * 14)
+    assert (result.status, result.votes, result.used_backup) == (status, votes, True)
+    assert net.call_count == result.frames - 1
+    if status is Status.AMBER:
+        assert result.reason == capacitor_reader.DISAGREE
+
+
+def test_touching_keeps_the_old_limit_and_skips_helper(cfg, fake, plain):
+    cfg["capacitor"]["give_up_frames"] = 30
+    net = Mock(spec=[], side_effect=AssertionError("helper called on touching capacitors"))
+    reader = CapacitorReader(cfg, fake(), fake(), fake(), net)
+    pair = on_belt(reader, plain, TOUCHING["side by side"])
+    (result,) = play(reader, [pair] * 10)
+    assert (result.status, result.frames, result.reason) == (Status.AMBER, 5, capacitor_reader.TOUCHING)
+
+
+ZONE = (0.2, 0.2, 0.8, 0.6)
+
+
+def with_find(upright=0.95, other=0.1, left=True, answer=None):
+    """A trained reader that takes the cut with the dark spot on the left (or on the right) as upright."""
+
+    def find(cut):
+        half = cut.shape[1] // 2
+        return (upright if (cut[:, :half].mean() < cut[:, half:].mean()) == left else other), ZONE
+
+    net = Mock(spec=["__call__", "find"], return_value=answer)
+    net.find = Mock(side_effect=find)
+    return net
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_find_reads_its_zone_without_the_slow_search(cfg, fake, make_line, plain, monkeypatch, left):
+    spots = []
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda cut, zone, rating: spots.append((cut, zone)) or True)
+    finder = fake()
+    finder.read = Mock(return_value=[make_line("450V +/-5%")])
+    net = with_find(left=left)
+    reader = CapacitorReader(cfg, fake(make_line("2.50 MFD")), fake(), finder, net)
+    (result,) = play(reader, [plain] * 8)
+    assert (result.status, result.rating, result.votes, result.frames) == (Status.GREEN, "2.50", 4, 4)
+    cut, zone = spots[0]
+    assert zone == ZONE and (cut[:, :480].mean() < cut[:, 480:].mean()) == left
+    assert finder.read.call_count == 1 and result.details.voltage  # filled once, after the rating
+    net.assert_not_called()
+
+
+def test_find_sure_but_unread_asks_the_trained_reader_for_that_heading_only(cfg, fake, plain):
+    finder = fake()
+    finder.read = Mock(return_value=[])
+    net = with_find(answer=("2.50", 0.95))
+    reader = CapacitorReader(cfg, fake(), fake(), finder, net)
+    (result,) = play(reader, [plain] * 8)
+    assert result.status is Status.AMBER  # alone it needs twice the votes
+    assert net.call_count == result.frames == 5
+    assert finder.read.call_count == 5  # two searches of both headings in 5 pictures, and the details
+
+
+@pytest.mark.parametrize("upright, other", [(0.7, 0.1), (0.95, 0.6)])
+def test_find_not_sure_searches_every_third_picture(cfg, fake, plain, upright, other):
+    finder = fake()
+    finder.read = Mock(return_value=[])
+    reader = CapacitorReader(cfg, fake(), fake(), finder, with_find(upright, other))
+    assert not play(reader, [plain] * 8)  # searched on pictures 2, 5 and 8, so 3 votes of 5
+    assert finder.read.call_count == 6 and len(reader._tracks[0].votes) == 3
+
+
+@pytest.mark.parametrize("trained", [None, ("2.50", 0.95), ("2.00", 0.95)])
+def test_find_zone_unread_lets_the_old_search_read(cfg, fake, make_line, plain, monkeypatch, trained):
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *args: True)
+    primary = fake(lambda call: None if call == 1 else make_line("2.50 MFD"))
+    reader = CapacitorReader(cfg, primary, fake(), fake(lines=[make_line("5%")]), with_find(answer=trained))
+    play(reader, [plain] * 2)  # the first picture only shows where it is
+    ((rating, _),) = reader._tracks[0].votes
+    if trained == ("2.00", 0.95):
+        track = reader._tracks[0]
+        assert (rating, track.doubt, track.zone, track.normal_ratings) == (None, capacitor_reader.DISAGREE, None, set())
+    else:
+        assert rating == "2.50" and reader._tracks[0].normal_ratings == {"2.50"}
+
+
+def test_contradiction_at_the_find_zone_skips_the_old_search(cfg, fake, make_line, plain, monkeypatch):
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *args: False)
+    finder = fake()
+    finder.read = Mock(return_value=[])
+    net = with_find(answer=("2.50", 0.95))
+    reader = CapacitorReader(cfg, fake(make_line("2.50 MFD")), fake(), finder, net)
+    (result,) = play(reader, [plain] * 8)
+    assert (result.status, result.reason) == (Status.AMBER, capacitor_reader.DAMAGED)
+    finder.read.assert_not_called()
+    net.assert_not_called()

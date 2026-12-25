@@ -73,6 +73,7 @@ class Line:
         self.show(box(BROWN), 8)
         self.show(belt(), 6)
         self.show(sticker, 26)
+        self.show(belt(), 6)  # a sticker is tried until the box has left
         return self.state.snapshot()
 
 
