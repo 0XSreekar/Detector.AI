@@ -4,7 +4,7 @@ State: ready for BOSS to test with the phone
 ## Done
 - Contracts, settings, `config.py`, `scene.py`, `session.py`, `main.py`. All modules are joined.
 - A Claude builder agent did `tasks/CODEX.md`, because Codex was not available then. GPT-6.3 Astra (Codex) made `circle_lids.py` until its usage limit was reached. A Claude builder agent then fixed two wrong Greens that Sonnet found (glare in a hole, a white cap in a hole).
-- A trained counting model (25 Dec, BOSS asked for it): YOLO26s, 16 rounds on this Mac, 810 drawn boxes and 810 edited copies of the photos (the first 10 rounds without the full-box photo). `trained_lids.py` adds the dark-mark check. The model and the training scripts are outside Git (`models/lids.pt`, `qc-train-data`).
+- A trained counting model (25 Dec, BOSS asked for it): YOLO26s, 16 rounds on this Mac, 810 drawn boxes and 810 edited copies of the photos (the first 10 rounds without the full-box photo). `trained_lids.py` adds the dark-mark check, and gives Amber where the model and the OpenCV counter disagree about a place. The model and the training scripts are outside Git (`models/lids.pt`, `qc-train-data`).
 - Without the model the OpenCV counter is used.
 - Fewer than 50 capacitors read before the box: Red with a sound (BOSS decided).
 - Repository: `0XSreekar/Detector.AI`, given by BOSS, in place of a new `capacitor-qc`.
@@ -46,15 +46,15 @@ State: ready for BOSS to test with the phone
 | `tests/codex -m "not phone"` | 163 passed (7 of them new), 1 phone test not run |
 | `tests/verify -m "not phone"` | 48 passed, 2 failed (known ways 1 and 5) |
 
-Sonnet: every file PASS except `sticker_reader.py` (known way 5). Last check on commit d4251f5.
+Sonnet, commit 1b692b2: `main.py` PASS, `trained_lids.py` FAIL. No Green for a plain hole at any of the 50 places. One wrong Green: a white disc in a hole with one dark wire across it, at 5 of 50 places (the OpenCV counter: 50 of 50). It stays open: no such thing was seen in a real box. The wrong Red on a full box turned 225 degrees is fixed by the disagreement rule. Sonnet has not checked that rule. Other files: PASS except `sticker_reader.py` (known way 5).
 
 ## Trained model against the OpenCV counter
 Edited copies of the two training photos, so these numbers are better than real life will be.
 
 | Check | Trained | OpenCV |
 |---|---|---|
-| Full box, 120 copies | 119 Green, 1 Amber | 113 Green, 7 Amber |
-| 1, 2 or 4 missing, 240 copies | 228 Red with the right number, 10 Red with a wrong number, 2 Amber | 197, 16, 27 |
+| Full box, 120 copies | 120 Green | 113 Green, 7 Amber |
+| 1, 2 or 4 missing, 240 copies | 237 Red with the right number, 3 Red with a wrong number | 197, 16, 27 |
 | Shine or a plain cap painted in a hole, 150 copies | 3 wrong Green | 3 wrong Green |
 | 240 painted flaps | 8 Green (7 with nothing covered, 1 with one centre covered), 3 Red, 229 Amber | all Amber |
 | 5 loose capacitors with the check, 60 copies | 4 wrong Red (the demo does not use the check) | all right |

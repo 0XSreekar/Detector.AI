@@ -1,11 +1,13 @@
-"""The trained lid model, with one check against shine and plain caps in an empty hole."""
+"""The trained lid model, checked for shine and plain caps in a hole, and against the OpenCV counter."""
 from __future__ import annotations
 
+import math
 from typing import List
 
 import cv2
 import numpy as np
 
+from capqc.circle_lids import CircleLidDetector
 from capqc.lid_counter import Detection, YoloLidDetector
 
 _N = 40
@@ -17,6 +19,7 @@ class TrainedLids:
     def __init__(self, cfg: dict) -> None:
         lids, threads = cfg["lids"], cv2.getNumThreads()
         self._model = YoloLidDetector(lids["model"], lids["image_size"], lids["min_confidence"])
+        self._circles = CircleLidDetector(cfg["box"]["rows"], cfg["box"]["cols"])
         self.names = self._model.names
         # The first look loads the model and takes seconds. Done here, or the first box passes before it is counted.
         # It needs something to find, because an empty picture skips half of the work.
@@ -38,7 +41,11 @@ class TrainedLids:
         marks = [_mark(gray, *d[1:4]) for d in lids]
         # A real top has sockets or wires on it. White wires show less, but all tops in one box are the same type.
         limit = max(.53, 1.4 * float(np.median(marks)))
-        return [d for d in found if d[0] != "lid"] + [d for d, mark in zip(lids, marks) if mark < limit]
+        found = [d for d in found if d[0] != "lid"] + [d for d, mark in zip(lids, marks) if mark < limit]
+        # Where one sees a top and the other a hole, neither counts. The place is then hidden, which is Amber.
+        circles = self._circles.detect(image)
+        return [d for d in found if not any(
+            c[0] != d[0] and math.hypot(c[1] - d[1], c[2] - d[2]) < .5 * d[3] for c in circles)]
 
 
 def _mark(gray: np.ndarray, x: float, y: float, r: float) -> float:
