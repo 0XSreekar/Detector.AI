@@ -58,6 +58,32 @@ Real photos moved over a dark belt through the whole app, at the size seen from 
 - From about 55 cm (as on 25 Dec) a moving capacitor is only read without blur. On the patterned cloth it was not seen at all at that size.
 - The small side of the box with the sticker was taken for a capacitor, because a closed box had to cover 20% of the picture. Now a white side of 3% or more with the purple and red box print is a box too: right for the one sticker photo at the sizes of 30, 40 and 55 cm and at 60 to 120% light. No sample photo of a capacitor is taken for a box.
 
+## Night of 26 Dec 2026: reading while moving
+BOSS asked for the best possible reading of moving capacitors, trained if needed, and for 99.9%. **All numbers below come from real labels with simulated movement, light and noise. Nothing was measured on a real belt.**
+
+What is new:
+- `rating_net.py` with `models/rating.pt`: our own reader for blurred labels, trained on this Mac from 14 real labels (`samples/labels`, `scripts/train_rating.py`).
+- A capacitor is read as long as it is in view (up to 60 pictures), and the evidence of its pictures is added up.
+- Capacitors are found in weak light, beside a white floor and on the flowered cloth.
+- The sticker is read as long as the box is in view and judged when it leaves.
+- The counting model learned eight wire colours, shine and plain discs (`models/lids.pt`; the one before is `models/lids_before_26dec.pt`).
+- `--fast` (120 pictures a second) and `--light` (phone light). Not tried on the phone. Decoding 4K at 120 a second runs 1.9 times as fast as needed on this Mac when nothing else runs.
+
+Moving capacitors through the real reader, random direction, light and noise. The reader for this test had never seen the labels it was tested on:
+
+| Blur in the 4K picture | Read, 25 Dec | Read, 26 Dec | Wrong |
+|---|---|---|---|
+| All, 0 to 15 pixels | 20 of 180 (11%) | 274 of 360 (76%) | 0 |
+| Up to 6 pixels | 20 of 105 | 203 of 210 (97%) | 0 |
+| 7 to 15 pixels | 0 of 75 | 71 of 150 (47%) | 0 |
+
+- The rest is Amber, never a wrong rating. Of 300 moving capacitors with a rating that is not ours, none was taken for one of ours (166 Red, 134 Amber).
+- 6 pixels of blur are about 0.6 mm of movement during one exposure at 30 cm distance: 6 cm/s at 1/100 s, 30 cm/s at 1/500 s.
+- **99.9% cannot be claimed.** 0 wrong in 660 means the true share of wrong readings is probably below 0.5%. To show 99.9%, about 3,000 real readings without a mistake are needed.
+- The model in the app was trained with all 14 labels, so it cannot be tested fairly any more. The test model without 7 of them is in `qc-train-data/night_26dec`.
+
+Counting, the one real full box with new wires drawn in eight colours, 14 boxes each: 107 of 112 exact, 1 Amber, 4 Red with a wrong number, 0 wrong Green. With the model before: 35 of 96 exact. Shine or a plain disc in an empty place was taken for a capacitor in 0 of 40 (after the first training round: 18 of 40).
+
 ## What does not work yet
 - When a capacitor is missing, the Red number can be wrong by one or more, because hidden tops are not counted.
 - Many wires over the tops, or a flap: Amber, "Move the wires".

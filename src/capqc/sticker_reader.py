@@ -38,6 +38,7 @@ class StickerReader:
         self._used_backup = False
         self._result: Optional[LabelRead] = None
         self._outlines: List[np.ndarray] = []
+        self._track: Optional[_Track] = None
 
     def update(self, frame: Frame) -> Optional[LabelRead]:
         if self._result is not None:
@@ -47,7 +48,7 @@ class StickerReader:
         # Keep the print direction while it works. Recheck after a miss or a change of box.
         sideways = self._sideways if self._sideways is not None else _sideways(image)
         if sideways:
-            image = np.rot90(image)
+            image = cv2.rotate(image, cv2.ROTATE_90_COUNTERCLOCKWISE)
         read = self._read(image)
         self._sideways = sideways if _found(read) == 2 else None
         if sideways:
@@ -76,26 +77,56 @@ class StickerReader:
         """The rating and the quantity must come from one direction. Text read upside down can look like a rating."""
         best, self._outlines = ParsedSticker(), []
         for turns in list(self._turns):
-            turned = np.ascontiguousarray(np.rot90(image, turns))
+            turned = _turn(image, turns)
+            # The last successful direction is first. A miss spends no vote and
+            # discards the old position even if the full search also fails.
+            if self._track is not None and self._seen - self._track.frame < 4:
+                confirmed = self._confirm(self._track, turned)
+                if confirmed is not None:
+                    self._outlines = _outlines(confirmed, turned, turns)
+                    return parse_sticker(confirmed)
+            self._track = None
             lines = [sure for line in self._primary.read(turned) if (sure := self._sure(line, turned))]
             read = parse_sticker(lines)
-            if self._give_up is not None and _conflict([parse_sticker([line]) for line in lines]):
+            parsed = [parse_sticker([line]) for line in lines]
+            if self._give_up is not None and _conflict(parsed):
                 self._doubt = "Two different stickers"
                 return ParsedSticker(raw_text=read.raw_text)
+            fields = [line for line, part in zip(lines, parsed) if _found(part)]
             if _found(read) > _found(best) or not best.raw_text:
                 best = read
-                self._outlines = [
-                    line.polygon if turns == UPRIGHT else np.array(image.shape[1::-1]) - line.polygon
-                    for line in lines
-                    if _found(parse_sticker([line]))
-                ]
+                self._outlines = _outlines(fields, turned, turns)
             if _found(read) == 2:
                 self._turns.sort(key=lambda t: t != turns)  # try this direction first next time
-                if _two_decimals(read.rating_value) and self._suspect(lines, turned, read.rating_value):
-                    self._doubt = self._doubt or "Rating not clear"
-                    return ParsedSticker(raw_text=read.raw_text)
+                if _two_decimals(read.rating_value):
+                    if self._suspect(lines, turned, read.rating_value):
+                        self._doubt = self._doubt or "Rating not clear"
+                        return ParsedSticker(raw_text=read.raw_text)
+                    # Keep searching the whole view on duplicated or combined fields.
+                    if len(fields) == 2 and all(_found(part) <= 1 for part in parsed):
+                        self._track = _Track(turned, fields, self._seen)
                 break
         return best
+
+    def _confirm(self, track: _Track, image: np.ndarray) -> Optional[List[TextLine]]:
+        shift = track.shift(image)
+        if shift is None:
+            return None
+        lines = []
+        for polygon, expected in track.fields:
+            moved = polygon + shift
+            line = self._primary.read_line(_straighten(image, moved, margin=True))
+            if not line:
+                return None
+            sure = self._sure(TextLine(line.text, line.confidence, moved), image)
+            # A backup can confirm a weak line, but cannot fill in a missing digit here.
+            if not sure or _field_value(line) != expected or _field_value(sure) != expected:
+                return None
+            lines.append(sure)
+        if self._suspect(lines, image, parse_sticker(lines).rating_value):
+            self._doubt = self._doubt or "Rating not clear"
+            return None
+        return lines
 
     def _suspect(self, lines: List[TextLine], image: np.ndarray, rating: Decimal) -> bool:
         """A second cut can veto a vote, never supply one. A glare stripe can fool both cuts."""
@@ -140,7 +171,7 @@ class StickerReader:
 
     def _other_sticker(self, image: np.ndarray, pair: tuple) -> bool:
         """Looks once in the direction that was not needed so far for another rating or quantity."""
-        turned = np.ascontiguousarray(np.rot90(image, self._turns[-1]))
+        turned = _turn(image, self._turns[-1])
         reads = [parse_sticker([sure]) for line in self._primary.read(turned) if (sure := self._sure(line, turned))]
         # Our own sticker read upside down can look like "2.0", so only a full rating counts.
         ratings = {r.rating_value for r in reads if r.rating_value is not None and _two_decimals(r.rating_value)}
@@ -190,6 +221,78 @@ class StickerReader:
         return LabelRead(Status.RED, True, None, None, text, 0.0, "Unreadable sticker", self._used_backup)
 
 
+def _turn(image: np.ndarray, turns: int) -> np.ndarray:
+    return np.ascontiguousarray(image) if turns == UPRIGHT else cv2.rotate(image, cv2.ROTATE_180)
+
+
+def _outlines(lines: List[TextLine], image: np.ndarray, turns: int) -> List[np.ndarray]:
+    return [line.polygon if turns == UPRIGHT else np.array(image.shape[1::-1]) - line.polygon for line in lines]
+
+
+def _field_value(line: TextLine) -> tuple:
+    read = parse_sticker([line])
+    # Compare the printed precision too. Decimal equality alone accepts 2.5 for 2.50.
+    return str(read.rating_value), read.quantity
+
+
+class _Track:
+    """Match against the last full scan, never against an accumulated estimate of motion."""
+
+    def __init__(self, image: np.ndarray, fields: List[TextLine], frame: int) -> None:
+        self.frame = frame
+        self.fields = [(line.polygon.copy(), _field_value(line)) for line in fields]
+        self.shape = image.shape
+        self.step = max(1, round(max(image.shape[:2]) / 960))
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        small = self._small(gray)
+        self.ink = cv2.dilate(_ink(small), np.ones((5, 5), np.uint8))
+        # Align the patch with the thumbnail grid so the coarse shift scales directly.
+        points = np.vstack([line.polygon for line in fields]) / self.step
+        self.x, self.y = np.maximum(0, np.floor(points.min(axis=0)).astype(int) - 2)
+        right, bottom = np.ceil(points.max(axis=0)).astype(int) + 2
+        self.coarse = small[self.y:bottom, self.x:right].copy()
+        self.patch = gray[self.y * self.step:bottom * self.step, self.x * self.step:right * self.step].copy()
+
+    def _small(self, gray: np.ndarray) -> np.ndarray:
+        if self.step == 1:
+            return gray
+        return cv2.resize(gray, None, fx=1 / self.step, fy=1 / self.step, interpolation=cv2.INTER_AREA)
+
+    def shift(self, image: np.ndarray) -> Optional[np.ndarray]:
+        if image.shape != self.shape or self.coarse.size == 0 or self.coarse.std() < 5:
+            return None
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        small = self._small(gray)
+        score, (x, y) = _match(small, self.coarse)
+        if score < 0.80:
+            return None
+        # A good match alone says nothing about a second sticker entering
+        # elsewhere. Search again if a patch of new print appeared anywhere.
+        dx, dy = x - self.x, y - self.y
+        old = cv2.warpAffine(self.ink, np.float32([[1, 0, dx], [0, 1, dy]]), small.shape[::-1])
+        new = ((_ink(small) > 65) & (old < 40)).astype(np.uint8)
+        if cv2.boxFilter(new, cv2.CV_16U, (16, 16), normalize=False).max() >= 24:
+            return None
+        h, w = self.patch.shape
+        left, top = max(0, (x - 2) * self.step), max(0, (y - 2) * self.step)
+        window = gray[top:(y + 2) * self.step + h, left:(x + 2) * self.step + w]
+        if window.shape[0] < h or window.shape[1] < w:
+            return None
+        score, (u, v) = _match(window, self.patch)
+        if score < 0.92:
+            return None
+        return np.float32([left + u - self.x * self.step, top + v - self.y * self.step])
+
+
+def _match(gray: np.ndarray, patch: np.ndarray) -> tuple:
+    _, score, _, location = cv2.minMaxLoc(cv2.matchTemplate(gray, patch, cv2.TM_CCOEFF_NORMED))
+    return score, location
+
+
+def _ink(gray: np.ndarray) -> np.ndarray:
+    return cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((9, 9), np.uint8))
+
+
 def _conflict(reads: List[ParsedSticker]) -> bool:
     return (
         len({r.rating_value for r in reads if r.rating_value is not None}) > 1
@@ -215,8 +318,7 @@ def _sideways(image: np.ndarray) -> bool:
         return False
     small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    ink = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((9, 9), np.uint8))
-    mask = (ink > 65).astype(np.uint8)
+    mask = (_ink(gray) > 65).astype(np.uint8)
 
     def rows(dots):
         joined = cv2.dilate(dots, np.ones((1, 7), np.uint8))
@@ -235,10 +337,12 @@ def _two_decimals(rating: Decimal) -> bool:
     return rating.as_tuple().exponent == -2
 
 
-def _straighten(image: np.ndarray, polygon: np.ndarray) -> np.ndarray:
+def _straighten(image: np.ndarray, polygon: np.ndarray, margin: bool = False) -> np.ndarray:
     corners = polygon.astype(np.float32)
     width = max(1, round(float(np.linalg.norm(corners[1] - corners[0]))))
     height = max(1, round(float(np.linalg.norm(corners[3] - corners[0]))))
     target = np.array([[0, 0], [width, 0], [width, height], [0, height]], np.float32)
-    flat = cv2.warpPerspective(image, cv2.getPerspectiveTransform(corners, target), (width, height))
+    pad = max(1, min(width, height) // 24) if margin else 0
+    matrix = cv2.getPerspectiveTransform(corners, target + pad)
+    flat = cv2.warpPerspective(image, matrix, (width + 2 * pad, height + 2 * pad))
     return np.ascontiguousarray(np.rot90(flat)) if height >= 1.5 * width else flat

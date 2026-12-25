@@ -1,4 +1,5 @@
 from decimal import Decimal
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -242,3 +243,121 @@ def test_high_confidence_glare_is_not_a_vote(cfg, fake, make_line, sample, readi
     reader = StickerReader(cfg, fake(line, [line, make_line("QTY: 50")]))
     result = finish_after(reader, image, cfg["sticker"]["frames"])
     assert (result.status, result.rating_value) == (Status.AMBER, None)
+
+
+@pytest.fixture
+def tracked(fake, sample):
+    """Real pixels for matching and glare, controllable answers for both OCR cuts."""
+    image = sample(STICKER)[550:750, 1100:1900].copy()
+    rating = np.float32([[19, 25], [365, 18], [367, 83], [20, 91]])
+    quantity = np.float32([[498, 135], [754, 126], [755, 175], [500, 184]])
+    primary = fake(lines=[TextLine("2.50 MFD", 0.99, rating), TextLine("QTY: 50", 0.99, quantity)])
+    primary.read = Mock(wraps=primary.read)
+    primary.read_line = Mock(side_effect=lambda cut: primary.lines[0 if cut.shape[1] > 300 else 1])
+    return image, primary
+
+
+def test_moving_and_stationary_confirmations_then_reverse_and_reset(cfg, tracked):
+    label, primary = tracked
+    reader = StickerReader(cfg, primary)
+    for i, (x, y) in enumerate([(0, 0), (777, 91), (777, 91), (777, 91)]):
+        image = np.full((400, 1800, 3), 60, np.uint8)
+        image[y : y + 200, x : x + 800] = label
+        result = reader.update(Frame(image, i, i / 30))
+        if i < 3:
+            assert result is None
+        assert primary.read.call_count == (1 if i < 3 else 2)
+        assert primary.read_line.call_count == 1 + 3 * i
+        for overlay, line in zip(reader.overlays(), primary.lines, strict=True):
+            np.testing.assert_array_equal(overlay.points, line.polygon + [x, y])
+    assert (result.status, result.rating_value, result.quantity) == (Status.GREEN, Decimal("2.50"), 50)
+    np.testing.assert_array_equal(primary.read.call_args.args[0], image[::-1, ::-1])
+    reader.reset()
+    assert not play(reader, image, 1)
+    assert primary.read.call_count == 3
+
+
+def test_recheck_whole_view_after_three_confirmations(cfg, tracked):
+    image, primary = tracked
+    cfg["sticker"].update(agree=6, frames=7)
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 4)
+    assert primary.read.call_count == 1
+    assert not play(reader, image, 1)
+    assert primary.read.call_count == 2
+
+
+@pytest.mark.parametrize("reading,x", [("2.30", 1199), ("2.51", 1236), ("2.50", 1199)])
+def test_bar_arrives_on_third_picture(cfg, tracked, reading, x):
+    image, primary = tracked
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 2)
+    assert primary.read.call_count == 1
+    image[18:90, x - 1100 : x - 1090] = 235
+    primary.lines[0] = TextLine(reading + " MFD", 0.99, primary.lines[0].polygon)
+    result = finish_after(reader, image, 4)
+    assert (result.status, result.reason) == (Status.AMBER, "Rating not clear")
+    assert primary.read.call_count >= 5
+
+
+@pytest.mark.parametrize("field,text", [(0, "3.15 MFD"), (1, "QTY: 40")])
+def test_changed_value_even_with_perfect_match(cfg, tracked, field, text):
+    image, primary = tracked
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 3)
+    assert primary.read.call_count == 1
+    primary.lines[field] = TextLine(text, 0.99, primary.lines[field].polygon)
+    assert not play(reader, image, 1)
+    assert primary.read.call_count == 2
+    result = finish_after(reader, image, 3)
+    assert (result.status, result.reason) == (Status.AMBER, "Frames disagree")
+
+
+def test_extra_sticker_on_deciding_picture_forces_forward_scan(cfg, tracked):
+    label, primary = tracked
+    image = np.full((200, 1700, 3), 60, np.uint8)
+    image[:, :800] = label
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 3)
+    assert primary.read.call_count == 1
+    image[:, 900:] = label
+    other = TextLine("3.15 MFD", 0.99, primary.lines[0].polygon + [900, 0])
+    primary.lines.append(other)
+    primary.read.side_effect = lambda view: primary.lines if np.array_equal(view, image) else []
+    result = finish_after(reader, image, 2)
+    assert (result.status, result.reason) == (Status.AMBER, "Two different stickers")
+
+
+@pytest.mark.parametrize("failure", ["match", "missing", "weak", "decimal", "second cut"])
+def test_failed_confirmation_searches_same_picture_once(cfg, tracked, make_line, failure):
+    image, primary = tracked
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 1)
+    rating, quantity = primary.lines
+    if failure == "match":
+        image.fill(0)
+        primary.lines = []
+    else:
+        bad = {"missing": None, "weak": make_line("2.50 MFD", 0.4), "decimal": make_line("2.5 MFD")}
+        answers = [rating, quantity, make_line("2.30 MFD")] if failure == "second cut" else [bad[failure]]
+        primary.read_line.side_effect = answers + [rating]  # veto cut of the full scan
+    assert not play(reader, image, 1)
+    assert primary.read.call_count == (3 if failure == "match" else 2)
+    if failure == "match":
+        assert primary.read_line.call_count == 1
+    if failure == "second cut":
+        primary.read_line.side_effect = lambda cut: rating if cut.shape[1] > 300 else quantity
+        assert finish_after(reader, image, 3).status is Status.AMBER
+
+
+@pytest.mark.parametrize("weak, scans", [("2.50 MFD", 1), ("2.5 MFD", 2)])
+def test_backup_can_confirm_but_not_supply_a_missing_digit(cfg, tracked, fake, make_line, weak, scans):
+    image, primary = tracked
+    rating, quantity = primary.lines
+    backup = fake(rating)
+    reader = StickerReader(cfg, primary, backup)
+    assert not play(reader, image, 1)
+    primary.read_line.side_effect = [make_line(weak, 0.5)] + ([quantity, rating] if scans == 1 else [rating])
+    assert not play(reader, image, 1)
+    assert backup.calls == 1
+    assert primary.read.call_count == scans
