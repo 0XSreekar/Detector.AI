@@ -16,6 +16,7 @@ from capqc.close_up import CloseUp, CloseUpReader, _volts
 from capqc.config import load_config
 from capqc.contracts import AppState, Frame, ParsedCapacitor, Status, TextLine
 from capqc.loose_count import LooseCounter
+from capqc.lying import find_lying
 from capqc.ocr_engine import PrimaryReader
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples"
@@ -215,3 +216,15 @@ def test_print_is_found_and_read_in_any_direction(close_up, name, rating, turn):
     assert (read.voltage if read else None) in ("440 VAC", None)
     if turn is None and name in ("cap_3.15_a", "cap_4.00_a"):
         assert read and read.voltage == "440 VAC"
+
+
+@pytest.mark.parametrize("name,tops", [
+    ("box_1_lying_blank", [(99, 58), (65, 332), (65, 387), (58, 444)]),
+    ("box_1_lying_print", [(69, 69), (60, 361), (60, 413), (64, 464)]),
+])
+def test_lying_capacitor_is_found_with_either_side_up(name, tops):
+    """Cut from the live phone view: four standing, one lying."""
+    image, tops = cv2.imread(str(SAMPLES / f"{name}.jpg")), [(x, y, 27) for x, y in tops]
+    (x, y, length, width, _), = find_lying(image, tops)
+    assert 1.6 < length / width < 2.4 and 0 < x < image.shape[1] and 90 < y < 250
+    assert find_lying(image, []) == []

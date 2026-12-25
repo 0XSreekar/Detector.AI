@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 
-def _has_print_and_leads(small, center, width, length, angle):
+def _has_print_or_lead(small, center, width, length, angle):
     # Orient the body vertically and normalize it to 36 x 72, with both ends visible.
     matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
     matrix[0] *= 36 / width
@@ -13,17 +13,28 @@ def _has_print_and_leads(small, center, width, length, angle):
     patch = cv2.warpAffine(small, matrix, (72, 120))
     gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
     level = gray[32:88, 24:48].mean()
-    ink = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((5, 5), np.uint8))
-    if np.mean(ink[32:88, 24:48] > 0.08 * level) < 0.05:
+
+    # Flat labels and box flaps can have print or wires crossing them. A cylinder
+    # shades off toward both sides. Use the upper quartile to suppress dark ink.
+    profile = np.percentile(gray[32:88], 75, axis=0)
+    if max(profile[20:23].mean(), profile[50:53].mean()) > 0.95 * profile[30:43].mean():
         return False
 
-    # Two separated narrow highlights must persist across most rows at one end.
+    ink = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((5, 5), np.uint8))
+    if np.mean(ink[32:88, 24:48] > 0.08 * level) >= 0.05:
+        return True
+
+    # Trace a narrow white ridge outward from the middle of either end.
+    # Touching leads can form a single connected ridge.
     leads = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, np.ones((1, 7), np.uint8))
-    for end in (leads[5:19, 10:62], leads[101:115, 10:62]):
-        bright = end > 0.14 * level
-        span = 51 - bright.argmax(axis=1) - bright[:, ::-1].argmax(axis=1)
-        if np.count_nonzero(bright.any(axis=1) & (span >= 7) & (span <= 36)) >= 9:
-            return True
+    blue, _, red = cv2.split(patch)
+    white = (gray > 0.68 * level) & (blue >= cv2.subtract(red, 6))
+    bright = (white & (leads > 0.14 * level)).astype(np.uint8)
+    for end in (bright[22:4:-1], bright[98:116]):
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(end)
+        for label in np.unique(labels[:3, 26:47]):
+            if label and stats[label, cv2.CC_STAT_HEIGHT] >= 12:
+                return True
     return False
 
 
@@ -57,7 +68,7 @@ def find_lying(image, tops):
         if any(cv2.pointPolygonTest(box, (float(x), float(y)), True) >= -1.10 * r
                for x, y, r in tops):
             continue
-        if _has_print_and_leads(small, center, w, h, angle):
+        if _has_print_or_lead(small, center, w, h, angle):
             x, y = center
             found.append((x / scale, y / scale, h / scale, w / scale, (angle + 90) % 180))
     return found

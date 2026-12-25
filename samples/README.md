@@ -22,4 +22,5 @@ Photos taken by hand. None is from a moving belt or from the final camera positi
 | `box_long_side_a.jpg` | Long side. No sticker |
 | `box_long_side_b.jpg` | Long side. No sticker |
 | `box_open_5.jpg` | Open box, 5 capacitors, one of each type |
+| `box_1_lying_blank.jpg`, `box_1_lying_print.jpg` | Cut from the live phone view: 4 standing, 1 lying (blank side or print up) |
 | `box_full_50.jpg` | Factory box, 50 capacitors, 10 rows of 5 |
