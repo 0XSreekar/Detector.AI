@@ -18,6 +18,7 @@ from capqc.contracts import AppState, Frame, ParsedCapacitor, Status, TextLine
 from capqc.loose_count import LooseCounter
 from capqc.lying import find_lying
 from capqc.ocr_engine import PrimaryReader
+from capqc.rating_net import Evidence
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples"
 
@@ -244,3 +245,23 @@ def test_lying_capacitor_is_found_with_either_side_up(name, tops):
     (x, y, length, width, _), = find_lying(image, tops)
     assert 1.6 < length / width < 2.4 and 0 < x < image.shape[1] and 90 < y < 250
     assert find_lying(image, []) == []
+
+
+def test_evidence_of_many_pictures():
+    """Every picture is only 40% sure of the last digit. Together they are sure, and one bad picture does not matter."""
+    digits = np.full((3, 11), 0.02)
+    digits[0, 2] = digits[1, 5] = 0.8
+    digits[2, 0], digits[2, 8] = 0.4, 0.25
+    evidence = Evidence()
+    assert evidence.answer() == (None, 0.0)
+    evidence.add(digits)
+    assert evidence.answer()[0] == "2.50" and evidence.answer()[1] < 0.7
+    for _ in range(14):
+        evidence.add(digits)
+    assert evidence.answer()[0] == "2.50" and evidence.answer()[1] > 0.995 and evidence.pictures == 15
+    covered = digits.copy()
+    covered[1] = 0.01
+    covered[1, 10] = 0.9
+    for _ in range(40):
+        evidence.add(covered)
+    assert evidence.answer()[0] is None  # a digit that cannot be read

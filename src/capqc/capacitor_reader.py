@@ -5,7 +5,7 @@ import base64
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import cv2
@@ -13,6 +13,7 @@ import numpy as np
 
 from capqc.contracts import CapacitorRead, Frame, Overlay, ParsedCapacitor, Status, TextLine, TextReader
 from capqc.ocr_engine import PrimaryReader
+from capqc.rating_net import UNREADABLE, Evidence
 from capqc.rating_parser import parse_capacitor
 
 FIND_SIZE = 1000  # long side of the picture used for finding, the sizes below belong to it
@@ -24,6 +25,9 @@ PRINT_LINES = 3  # fewer lines than this is not a printed side
 DISAGREE = "Readers disagree"
 TOUCHING = "Capacitors are touching"
 DAMAGED = "Rating is damaged, covered or not ours"
+UNKNOWN = "Unknown rating, look again"
+AFTER_DISAGREE = 20  # pictures of evidence required after a contradiction
+RECHECK_EVERY = 5  # unreadable pictures before trying both headings again
 SLOW_EVERY = 3  # pictures. With `find`, at most one slow search in this many
 FINAL = (DISAGREE, DAMAGED)
 AREA_BY_LENGTH = 0.44  # one capacitor covers 0.44 x length x length, and
@@ -100,7 +104,10 @@ class _Track:
     heading: Optional[float] = None  # angle at which the print is upright
     zone: Optional[Zone] = None
     votes: List[Tuple[Optional[str], float]] = field(default_factory=list)
-    normal_ratings: Set[str] = field(default_factory=set)  # ratings confirmed by the ink check
+    normal_ratings: Set[str] = field(default_factory=set)  # confirmed text readings
+    evidence: Optional[Evidence] = None
+    check_heading_at: int = RECHECK_EVERY  # counted in pictures added to this Evidence
+    last_cut: Optional[np.ndarray] = None  # most recent upright picture added to Evidence
     doubt: str = ""
     last_doubt: str = ""
     contradiction: bool = False  # a later clear picture does not cancel the need for twice the votes
@@ -124,6 +131,8 @@ class CapacitorReader:
         self._ratings = self._cfg["ratings"] if "ratings" in self._cfg else cfg["ratings"]
         self._rating_net = rating_net
         self._locate = getattr(rating_net, "find", None)  # heading and zone in a few ms, also on blur
+        look = getattr(rating_net, "look", None) if callable(self._locate) else None
+        self._look = look if callable(look) else None
         self._primary = primary
         self._backup = backup
         self._finder = finder or PrimaryReader(self._cfg["finder"])
@@ -301,7 +310,8 @@ class CapacitorReader:
         for t in free_tracks:
             self._tracks[t].missed += 1
         for b in sorted(free_bodies):
-            self._tracks.append(_Track(self._next_id, bodies[b], now, self._belt))
+            evidence = Evidence() if self._look is not None else None
+            self._tracks.append(_Track(self._next_id, bodies[b], now, self._belt, evidence=evidence))
             self._next_id += 1
 
     # Read
@@ -333,6 +343,19 @@ class CapacitorReader:
         if track.heading is not None and math.cos(math.radians(angle - track.heading)) < 0:
             angle += 180
         cut = self._cut(image, body, angle)
+        if track.zone is not None and track.evidence is not None:
+            if not track.normal_ratings and track.evidence.pictures >= track.check_heading_at:
+                other = self._cut(image, body, angle + 180)
+                sure = self._sure_way({angle: cut, angle + 180: other})
+                if sure is not None and sure[0] != angle:
+                    # Discard upside-down readings, but keep the frame count and any contradiction.
+                    angle, track.zone = sure
+                    cut = other
+                    track.evidence = Evidence()
+                    track.details, track.detailed = ParsedCapacitor(), False
+                track.check_heading_at = track.evidence.pictures + RECHECK_EVERY
+            self._read_upright(track, cut, angle, track.zone)
+            return
         if track.zone is not None:
             rating, confidence = self._read_zone(track, cut, track.zone)
             if rating is not None:
@@ -351,7 +374,11 @@ class CapacitorReader:
             cuts[angle + 180] = self._cut(image, body, angle + 180)
             sure = self._sure_way(cuts)
             if sure is not None:
-                self._read_found(track, image, body, angle, cuts, *sure)
+                if track.evidence is not None:
+                    way, zone = sure
+                    self._read_upright(track, cuts[way], way, zone)
+                else:
+                    self._read_found(track, image, body, angle, cuts, *sure)
                 return
             if not self._due():
                 if tried:
@@ -359,7 +386,7 @@ class CapacitorReader:
                 return
         if self._search(track, image, body, angle, cuts, doubt):
             return
-        if self._rating_net is not None and track.doubt not in FINAL:
+        if track.evidence is None and self._rating_net is not None and track.doubt not in FINAL:
             if self._ask(track, [c for w, c in cuts.items() if track.heading is None or w == angle]):
                 return
         track.votes.append((None, 0.0))
@@ -367,7 +394,7 @@ class CapacitorReader:
     def _search(
         self, track: _Track, image: np.ndarray, body: _Body, angle: float, cuts: Dict[float, np.ndarray], doubt: str
     ) -> bool:
-        """The mark, then the slow reader. True if it gave a normal vote, else the doubt is left on the track."""
+        """The mark, then the slow reader. True if this picture has already been counted."""
         best: Tuple[float, float, List[TextLine]] = (0.0, angle, [])
         for way in (angle, angle + 180) if track.heading is None else (angle,):
             if way not in cuts:
@@ -402,7 +429,7 @@ class CapacitorReader:
             return False
         rating, confidence = answers[0]
         if rating not in self._ratings:
-            track.doubt = "Unknown rating, look again"
+            track.doubt = UNKNOWN
         elif any(r is not None and r != rating for r, _ in track.votes):
             track.doubt = DISAGREE
         else:
@@ -415,6 +442,16 @@ class CapacitorReader:
         found = sorted(((*self._locate(cut), way) for way, cut in cuts.items()), key=lambda f: f[0], reverse=True)
         (upright, zone, way), (other, _, _) = found
         return (way, zone) if upright >= 0.8 and other <= 0.5 else None
+
+    def _read_upright(self, track: _Track, cut: np.ndarray, way: float, zone: Zone) -> None:
+        """Keep the heading even when the text is blurred. Count this picture exactly once."""
+        track.heading, track.zone, track.last_cut = way, zone, cut
+        _, digits = self._look(cut)
+        track.evidence.add(digits)
+        best = digits.argmax(axis=1)
+        rating = None if UNREADABLE in best else f"{best[0]}.{best[1]}{best[2]}"
+        sure = float(digits.max(axis=1).min())
+        track.votes.append(self._read_zone(track, cut, zone, rating, sure))
 
     def _read_found(
         self,
@@ -454,9 +491,14 @@ class CapacitorReader:
         weak_mark = mark is not None and mark.confidence < self._cfg["min_confidence"]
         zone = _zone_at_unit(cut) if (track.body.dim or weak_mark) and len(lines) >= PRINT_LINES else None
         if zone is None:
-            if mark is None:
+            if mark is None or (weak_mark and track.evidence is not None):
                 return False
             zone = _zone_above(mark, cut.shape)
+        if track.evidence is not None:
+            # A clear mark or unit establishes the heading even if the digits are blurred.
+            track.details, track.detailed = parse_capacitor(lines), True
+            self._read_upright(track, cut, way, zone)
+            return True
         rating, confidence = self._read_zone(track, cut, zone)
         if rating is None:
             return False
@@ -464,7 +506,9 @@ class CapacitorReader:
         track.votes.append((rating, confidence))
         return True
 
-    def _read_zone(self, track: _Track, cut: np.ndarray, zone: Zone) -> Tuple[Optional[str], float]:
+    def _read_zone(
+        self, track: _Track, cut: np.ndarray, zone: Zone, prediction: Optional[str] = None, sure: float = 0.0
+    ) -> Tuple[Optional[str], float]:
         height, width = cut.shape[:2]
         left, top, right, bottom = zone
         spot = cut[round(top * height) : round(bottom * height), round(left * width) : round(right * width)]
@@ -473,23 +517,29 @@ class CapacitorReader:
             return None, 0.0
         limit = self._cfg["min_confidence"]
         first = _parse(self._primary.read_line(spot))
-        before = {rating for rating, _ in track.votes if rating is not None}
-        if first.rating is not None and first.confidence >= limit and before <= {first.rating}:
-            return self._checked(track, cut, zone, first)
-        second = _parse(self._backup.read_line(spot))
-        track.used_backup = True
-        if second.rating is not None and second.confidence >= limit and first.rating in (None, second.rating):
-            return self._checked(track, cut, zone, second)
-        if first.decimal_unclear:
-            track.doubt = "Decimal point unclear"
-        elif first.rating is not None and second.rating is not None:
+        confident = first.rating is not None and first.confidence >= limit
+        if confident and prediction is not None and sure >= 0.7 and prediction != first.rating:
             track.doubt = DISAGREE
-        return None, 0.0
-
-    def _checked(self, track: _Track, cut: np.ndarray, zone: Zone, read: ParsedCapacitor) -> Tuple[Optional[str], float]:
-        """Both models can turn a 5 with a piece missing into a 0, so the ink itself must fit the rating too."""
-        if _ink_fits(cut, zone, read.rating):
+            return None, 0.0
+        read = first
+        if not confident or any(r is not None and r != first.rating for r, _ in track.votes):
+            read = _parse(self._backup.read_line(spot))
+            track.used_backup = True
+            confident = read.rating is not None and read.confidence >= limit
+            if not confident or first.rating not in (None, read.rating):
+                if first.decimal_unclear:
+                    track.doubt = "Decimal point unclear"
+                elif first.rating is not None and read.rating is not None:
+                    track.doubt = DISAGREE
+                return None, 0.0
+            if prediction is not None and sure >= 0.7 and prediction != read.rating:
+                track.doubt = DISAGREE
+                return None, 0.0
+        # Agreement saves the slower ink comparison, which often fails on motion blur.
+        if (prediction == read.rating and sure >= 0.5) or _ink_fits(cut, zone, read.rating):
             track.normal_ratings.add(read.rating)
+            if track.evidence is not None and not track.detailed and not track.details.voltage:
+                track.details = read  # only what the line itself gives us, no full-body search
             return read.rating, read.confidence
         track.doubt = DAMAGED
         return None, 0.0
@@ -501,12 +551,21 @@ class CapacitorReader:
         rating, votes = ratings.most_common(1)[0] if ratings else (None, 0)
         needed = self._cfg["agree"]
         limit = self._cfg["frames"]
+        evidence = track.evidence
+        answer, certainty = evidence.answer() if evidence is not None else (None, 0.0)
+        if evidence is not None and answer is not None and certainty >= 0.9:
+            # Only consecutive unreadable pictures warrant another heading check.
+            track.check_heading_at = evidence.pictures + RECHECK_EVERY
+        accumulating = evidence is not None and evidence.pictures > 0
+        if answer is not None and answer not in self._ratings and not ratings and track.doubt != DISAGREE:
+            track.doubt = UNKNOWN
         reason = "Frames disagree" if len(ratings) > 1 else track.doubt
         enough_share = True
-        if self._give_up is not None and not track.body.touching:
-            limit = self._give_up
+        if (self._give_up is not None or accumulating) and not track.body.touching:
+            # The usual five frames cannot cover even the shortest evidence decision.
+            limit = self._give_up if self._give_up is not None else max(limit, AFTER_DISAGREE)
             if track.votes[-1][0] is None:
-                if track.doubt in FINAL:
+                if track.doubt == DISAGREE or (evidence is None and track.doubt == DAMAGED):
                     track.contradiction = True
                 if track.last_doubt in ("", "Print not visible") or track.doubt not in ("Print not visible", "Print unclear"):
                     track.last_doubt = track.doubt
@@ -514,24 +573,55 @@ class CapacitorReader:
                 track.last_doubt = "Frames disagree"
             reason = track.last_doubt or "Not enough votes"
             enough_share = votes >= 0.80 * sum(ratings.values())
-        if track.contradiction or (self._rating_net is not None and rating not in track.normal_ratings):
+        helper_only = evidence is None and self._rating_net is not None and rating not in track.normal_ratings
+        if track.contradiction or helper_only:
             needed *= 2
-        if votes >= needed and enough_share:
-            known = rating in self._ratings
+        known = rating in self._ratings
+        veto = known and answer is not None and answer != rating and certainty >= 0.99
+        if votes >= needed and enough_share and not veto:
             self._one = track.body.area
             self._finish(track, Status.GREEN if known else Status.RED, rating, "Rating read" if known else "Unknown rating")
-        elif len(track.votes) >= limit:
+            return
+        if evidence is not None:
+            confirmed = bool(track.normal_ratings)
+            pictures, threshold = (6, 0.995) if confirmed else (10, 0.9999)
+            if track.contradiction:
+                pictures, threshold = AFTER_DISAGREE, 0.9999
+            if evidence.pictures >= pictures:
+                if confirmed:
+                    answer, certainty = evidence.answer(confirmed=True)
+                supported = not confirmed or answer in track.normal_ratings
+                if supported and answer in self._ratings and certainty >= threshold:
+                    self._one = track.body.area
+                    self._finish(track, Status.GREEN, answer, "Rating read", certainty)
+                    return
+        if veto:
+            reason = track.last_doubt = "Frames disagree"
+        if len(track.votes) >= limit:
             self._finish(track, Status.AMBER, None, reason)
 
-    def _finish(self, track: _Track, status: Status, rating: Optional[str], reason: str) -> None:
+    def _finish(
+        self, track: _Track, status: Status, rating: Optional[str], reason: str, certainty: Optional[float] = None
+    ) -> None:
+        if status is Status.GREEN and not track.details.voltage and track.last_cut is not None:
+            extra = parse_capacitor(self._finder.read(track.last_cut))
+            track.details = replace(
+                track.details,
+                voltage=extra.voltage,
+                tolerance=extra.tolerance or track.details.tolerance,
+                date=extra.date or track.details.date,
+            )
+        track.last_cut = None
         ratings = Counter(r for r, _ in track.votes if r is not None)
         x, y, w, h = cv2.boundingRect(track.body.corners.astype(np.float32))
         track.result = CapacitorRead(
             track_id=track.id,
             status=status,
             rating=rating,
-            confidence=min((c for r, c in track.votes if r == rating and r is not None), default=0.0),
-            votes=max(ratings.values(), default=0),
+            confidence=certainty if certainty is not None else min(
+                (c for r, c in track.votes if r == rating and r is not None), default=0.0
+            ),
+            votes=track.evidence.pictures if certainty is not None else max(ratings.values(), default=0),
             frames=len(track.votes),
             reason=reason,
             box=(x, y, w, h),

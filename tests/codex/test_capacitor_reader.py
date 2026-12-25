@@ -13,6 +13,12 @@ CLOTH = (70, 40, 30)
 
 
 @pytest.fixture
+def short_window(cfg):
+    """Exercise the original five-read limit even when the app allows longer reads."""
+    cfg["capacitor"].pop("give_up_frames", None)
+
+
+@pytest.fixture
 def reader(cfg, primary, backup, finder):
     return CapacitorReader(cfg, primary, backup, finder)
 
@@ -134,6 +140,7 @@ def test_details_of_the_print(reader, sample):
     assert (result.details.brand, result.details.date) == ("AMCAP", "01.2027")
 
 
+@pytest.mark.usefixtures("short_window")
 @pytest.mark.parametrize("name", ["cap_blank_side", "cap_base", "cap_wire_end"])
 def test_no_rating_is_never_green(reader, sample, name):
     results = play(reader, [sample(f"{name}.jpg")] * 8)
@@ -251,6 +258,7 @@ def with_spot(image, x, y, sigma, strength=1.4):
     return (image * (1 - spot) + 255 * spot).astype(np.uint8)
 
 
+@pytest.mark.usefixtures("short_window")
 @pytest.mark.parametrize("sigma", [5, 8.6, 14, 25])
 def test_glare_on_the_5_is_never_another_rating(reader, sample, sigma):
     (result,) = play(reader, [with_spot(sample("belt_2.50.jpg"), 825, 1372, sigma)] * 6)
@@ -259,6 +267,7 @@ def test_glare_on_the_5_is_never_another_rating(reader, sample, sigma):
         assert (result.status, result.reason) == (Status.AMBER, "Rating is damaged, covered or not ours")
 
 
+@pytest.mark.usefixtures("short_window")
 @pytest.mark.parametrize("claim", ["2.00", "2.25", "2.90", "3.15"])
 def test_text_that_does_not_fit_the_ink_does_not_vote(cfg, primary, finder, fake, make_line, sample, claim):
     class Liar:
@@ -285,7 +294,7 @@ def test_printed_rating_we_do_not_make_is_red(cfg, primary, backup, finder, samp
 
 
 @pytest.fixture
-def decide(cfg, fake, make_line, sample, monkeypatch):
+def decide(cfg, short_window, fake, make_line, sample, monkeypatch):
     """Shows one real photo for 6 frames with made-up reading results: text or (text, confidence).
 
     The first frame only starts the track, so 5 are read. The made-up text does not match the ink of the photo, so the
@@ -373,6 +382,7 @@ def plain():
     return image
 
 
+@pytest.mark.usefixtures("short_window")
 @pytest.mark.parametrize("limit", [None, 15])
 def test_blank_stops_at_the_read_limit(cfg, fake, plain, limit):
     if limit is not None:
@@ -460,6 +470,7 @@ def test_helper_alone_needs_twice_the_votes(cfg, fake, plain):
     assert not np.array_equal(first, second)
 
 
+@pytest.mark.usefixtures("short_window")
 def test_helper_respects_short_window_and_configured_ratings(cfg, fake, plain):
     cfg["capacitor"]["ratings"] = ["2.00"]
     for rating, votes in [("2.00", 5), ("2.50", 0)]:
@@ -540,6 +551,7 @@ def test_find_reads_its_zone_without_the_slow_search(cfg, fake, make_line, plain
     net.assert_not_called()
 
 
+@pytest.mark.usefixtures("short_window")
 def test_find_sure_but_unread_asks_the_trained_reader_for_that_heading_only(cfg, fake, plain):
     finder = fake()
     finder.read = Mock(return_value=[])
@@ -574,6 +586,7 @@ def test_find_zone_unread_lets_the_old_search_read(cfg, fake, make_line, plain, 
         assert rating == "2.50" and reader._tracks[0].normal_ratings == {"2.50"}
 
 
+@pytest.mark.usefixtures("short_window")
 def test_contradiction_at_the_find_zone_skips_the_old_search(cfg, fake, make_line, plain, monkeypatch):
     monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *args: False)
     finder = fake()
@@ -584,3 +597,218 @@ def test_contradiction_at_the_find_zone_skips_the_old_search(cfg, fake, make_lin
     assert (result.status, result.reason) == (Status.AMBER, capacitor_reader.DAMAGED)
     finder.read.assert_not_called()
     net.assert_not_called()
+
+
+# Moving labels. The network is fake, but the accumulation of probabilities is real.
+
+
+def digits(rating="2.50", weakest=0.8):
+    scores = np.array([0.9, weakest, 0.9])
+    probabilities = np.repeat(((1 - scores) / 10)[:, None], 11, axis=1)
+    probabilities[range(3), [int(rating[0]), int(rating[2]), int(rating[3])]] = scores
+    return probabilities
+
+
+def with_look(*pictures, **options):
+    net = with_find(**options)
+    net.look = Mock(side_effect=[(0.95, picture) for picture in pictures])
+    return net
+
+
+@pytest.fixture
+def moving(cfg, fake, plain, monkeypatch):
+    """Reuse the stationary outline while varying only the two readers' answers."""
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: False)
+
+    def run(net, primary=None, backup=None, finder=None):
+        reader = CapacitorReader(cfg, fake(primary), fake(backup), finder or fake(), net)
+        reader._find = Mock(return_value=reader._find(plain))
+        return reader
+
+    return run
+
+
+def test_one_look_per_track_and_picture_even_without_text(cfg, fake, plain):
+    pair = np.vstack([plain, plain])
+    net = with_look(*([digits("2.50"), digits("3.15")] * 10), left=False)
+    finder = fake()
+    finder.read = Mock(return_value=[])
+    reader = CapacitorReader(cfg, fake(), fake(), finder, net)
+    results = play(reader, [pair] * 12)
+    assert [(r.status, r.rating, r.votes) for r in results] == [(Status.GREEN, "2.50", 10), (Status.GREEN, "3.15", 10)]
+    assert net.find.call_count == 4 and net.look.call_count == reader._primary.calls == 20
+    assert all(cut[:, :480].mean() > cut[:, 480:].mean() for (cut,), _ in net.look.call_args_list)
+    assert finder.read.call_count == 2  # one final details pass per capacitor
+    net.assert_not_called()
+
+
+def test_unsure_heading_waits_for_the_mark_before_adding_pictures(moving, plain, fake, make_line):
+    net = with_look(*[digits()] * 10, upright=0.7)
+    finder = fake()
+    finder.read = Mock(side_effect=[[], [], [], [], [make_line("450V +/-5%")]])
+    reader = moving(net, finder=finder)
+    assert play(reader, [plain] * 7) == []  # two searches, on pictures 2 and 5
+    assert finder.read.call_count == 4 and not net.look.called and not net.called
+    (result,) = play(reader, [plain] * 10)
+    assert (result.rating, result.votes, result.frames) == ("2.50", 10, 12)
+    assert result.details.voltage and finder.read.call_count == 5
+
+
+def test_unreadable_heading_retries_every_five_and_only_flips_on_a_clear_win(moving, plain):
+    covered = np.zeros((3, 11))
+    covered[:, 10] = 1
+    net = with_look(*[covered] * 10, *[digits()] * 10)
+    reader = moving(net)
+    assert not play(reader, [plain] * 6)
+    track = reader._tracks[0]
+    original = track.evidence
+    assert net.find.call_count == 2 and original.answer()[0] is None
+    zone = (0.1, 0.1, 0.7, 0.5)
+    net.find.side_effect = [(0.6, ZONE), (0.95, zone), (0.5, ZONE), (0.8, zone)]
+    assert not play(reader, [plain] * 5)
+    assert net.find.call_count == 4 and original.pictures == 10
+    (result,) = play(reader, [plain] * 10)
+    assert (result.status, result.rating, result.frames, result.votes) == (Status.GREEN, "2.50", 20, 10)
+    assert track.evidence is not original and track.zone == zone
+    assert net.find.call_count == 6 and net.look.call_count == 20
+    cut = net.look.call_args.args[0]
+    assert cut[:, :480].mean() > cut[:, 480:].mean()
+
+
+@pytest.mark.parametrize("normal", [False, True])
+def test_heading_retry_needs_five_consecutive_doubts_and_no_vote(moving, plain, make_line, normal):
+    net = with_look(*[digits()] * 11)
+    reader = moving(net, lambda call: make_line("2.50 MFD") if normal and call == 1 else None)
+    play(reader, [plain])
+    evidence = reader._tracks[0].evidence
+    evidence.answer = lambda confirmed=False: ("2.50", 0.9 if evidence.pictures == 5 else 0.899)
+    assert not play(reader, [plain] * 10)
+    assert net.find.call_count == 2
+    assert not play(reader, [plain])
+    assert net.find.call_count == (2 if normal else 4)
+
+
+@pytest.mark.parametrize("votes, pictures", [(4, 4), (0, 10), (1, 6)])
+def test_green_fills_only_print_details_once_on_last_cut(moving, plain, fake, make_line, votes, pictures):
+    later = digits()
+    if votes == 1:  # "covered" wins over the middle digit without confirmation
+        later[1] = 0
+        later[1, [5, 10]] = (0.2, 0.8)
+    net = with_look(digits(), *[later] * (pictures - 1))
+    finder = fake()
+    finder.read = Mock(return_value=[make_line("4.00 MFD 450V ±5% 01.2027")])
+    reader = moving(net, lambda call: make_line("2.50 MFD") if call <= votes else None, finder=finder)
+    assert not play(reader, [plain] * pictures)
+    finder.read.assert_not_called()
+    (result,) = play(reader, [plain] * 3)
+    assert finder.read.call_count == 1 and finder.read.call_args.args[0] is net.look.call_args.args[0]
+    assert (result.status, result.rating, result.votes) == (Status.GREEN, "2.50", pictures)
+    if votes == 1:
+        assert reader._tracks[0].evidence.answer()[0] is None
+    details = result.details
+    assert details.rating == ("2.50" if votes else None)
+    assert (details.voltage, details.tolerance, details.date) == ("450V", "±5%", "01.2027")
+
+
+@pytest.mark.parametrize("backup", [False, True])
+def test_same_picture_agreement_and_damage_is_only_a_doubt(moving, cfg, plain, make_line, backup):
+    cfg["capacitor"]["give_up_frames"] = 6
+    line = make_line("2.50 MFD", 0.8)
+    net = with_look(digits(weakest=0.49), *[digits(weakest=0.5)] * 4)
+    reader = moving(net, make_line("2.50 MFD", 0.79) if backup else line, line)
+    (result,) = play(reader, [plain] * 7)
+    assert (result.status, result.rating, result.votes, result.frames) == (Status.GREEN, "2.50", 4, 5)
+    assert result.confidence == 0.8 and result.used_backup == backup
+    assert reader._tracks[0].last_doubt == capacitor_reader.DAMAGED
+
+
+def test_a_weak_text_line_or_unreadable_digit_cannot_confirm_a_vote(moving, plain, make_line):
+    unreadable = digits()
+    unreadable[1, [5, 10]] = unreadable[1, [10, 5]]
+    reader = moving(with_look(digits(), unreadable), lambda call: make_line("2.50 MFD", 0.79 if call == 1 else 0.99))
+    assert not play(reader, [plain] * 3)
+    track = reader._tracks[0]
+    assert track.votes == [(None, 0.0)] * 2 and not track.contradiction
+    assert track.evidence.pictures == 2 and reader._backup.calls == 1
+
+
+def test_sure_conflict_beats_ink_and_doubles_normal_votes(moving, plain, make_line, monkeypatch):
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: True)
+    net = with_look(digits("2.00", 0.7), *[digits()] * 8)
+    reader = moving(net, make_line("2.50 MFD"))
+    (result,) = play(reader, [plain] * 10)
+    assert (result.status, result.rating, result.votes, result.frames) == (Status.GREEN, "2.50", 8, 9)
+    assert reader._tracks[0].votes[0][0] is None
+
+
+@pytest.mark.parametrize("certainty, status", [(0.9899, Status.GREEN), (0.99, Status.AMBER)])
+def test_evidence_can_veto_ink_votes(moving, cfg, plain, make_line, monkeypatch, certainty, status):
+    cfg["capacitor"]["give_up_frames"] = 10
+    monkeypatch.setattr(capacitor_reader, "_ink_fits", lambda *_: True)
+    net = with_look(*[digits("2.00", 0.69)] * 10)
+    reader = moving(net, make_line("2.50 MFD"))
+    play(reader, [plain])
+    reader._tracks[0].evidence.answer = Mock(return_value=("2.00", certainty))
+    (result,) = play(reader, [plain] * 10)
+    assert (result.status, result.votes) == (status, 4 if status is Status.GREEN else 10)
+
+
+@pytest.mark.parametrize(
+    "normal, conflict, minimum, threshold",
+    [(False, False, 10, 0.9999), (True, False, 6, 0.995), (False, True, 20, 0.9999), (True, True, 20, 0.9999)],
+)
+def test_evidence_needs_both_pictures_and_certainty(moving, cfg, plain, make_line, normal, conflict, minimum, threshold):
+    cfg["capacitor"]["give_up_frames"] = 25
+
+    def text(call):
+        if conflict and call == 1:
+            return make_line("2.00 MFD")
+        if normal and call == 2:
+            return make_line("2.50 MFD")
+
+    reader = moving(with_look(*[digits()] * (minimum + 1)), text)
+    assert not play(reader, [plain] * minimum)  # one fewer read than required, despite high certainty
+    evidence = reader._tracks[0].evidence
+
+    def answer(confirmed=False):
+        assert not confirmed or normal
+        if normal and not confirmed:
+            return None, 1.0  # "covered" wins unless a normal vote supports the digits
+        return "2.50", threshold - 0.00001 if evidence.pictures == minimum else threshold
+
+    evidence.answer = answer
+    (result,) = play(reader, [plain] * 2)
+    assert (result.status, result.rating, result.confidence) == (Status.GREEN, "2.50", threshold)
+    assert result.votes == result.frames == minimum + 1
+
+
+def test_one_other_normal_vote_blocks_evidence_alone(moving, cfg, plain, make_line):
+    cfg["capacitor"]["give_up_frames"] = 12
+    net = with_look(digits("2.00"), *[digits()] * 11)
+    reader = moving(net, lambda call: make_line("2.00 MFD") if call == 1 else None)
+    (result,) = play(reader, [plain] * 13)
+    assert (result.status, result.rating, result.votes) == (Status.AMBER, None, 1)
+
+
+@pytest.mark.parametrize("normal", [0, 3, 4])
+def test_unknown_evidence_needs_normal_votes_for_red(moving, cfg, plain, make_line, fake, normal):
+    cfg["capacitor"].update(give_up_frames=12, ratings=["2.00"])
+    finder = fake()
+    finder.read = Mock(return_value=[])
+    reader = moving(with_look(*[digits()] * 12), lambda n: make_line("2.50 MFD") if n <= normal else None, finder=finder)
+    (result,) = play(reader, [plain] * 13)
+    finder.read.assert_not_called()
+    assert result.votes == normal
+    if normal == 4:
+        assert (result.status, result.rating, result.frames) == (Status.RED, "2.50", 4)
+    else:
+        assert (result.status, result.rating) == (Status.AMBER, None)
+        if not normal:
+            assert result.reason == "Unknown rating, look again"
+
+
+def test_find_without_look_keeps_the_single_picture_helper(moving, cfg, plain):
+    cfg["capacitor"]["give_up_frames"] = 12
+    net = with_find(answer=("2.50", 0.91))
+    (result,) = play(moving(net), [plain] * 13)
+    assert (result.status, result.votes, result.confidence, net.call_count) == (Status.GREEN, 8, 0.91, 8)

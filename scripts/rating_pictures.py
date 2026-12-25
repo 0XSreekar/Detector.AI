@@ -149,11 +149,11 @@ class Pictures:
         x, y = int(511 + rng.integers(-4, 5)), int(170 - height / 2 + rng.integers(-3, 4))
         line = cv2.resize(self.line(rating, rng), (width, height), interpolation=cv2.INTER_AREA)
         image[y:y + height, x:x + width] *= 1 - rng.uniform(0.38, 0.72) * np.clip(line, 0, 1)
-        if damage and rng.random() < 0.14:
+        if damage and rng.random() < 0.10:
             covered = self._cover_a_digit(image, (x, y, width, height), rng)
-            if 0.08 < covered.max() <= 0.22:  # half covered: nobody can say what is right
+            if 0.08 < covered.max() <= 0.28:  # half covered: nobody can say what is right
                 return self.capacitor(rng, None, damage)
-            digits = [UNREADABLE if share > 0.22 else digit for share, digit in zip(covered, digits)]
+            digits = [UNREADABLE if share > 0.28 else digit for share, digit in zip(covered, digits)]
         return image, digits
 
     def seen(self, image: np.ndarray, rng: np.random.Generator, length: Optional[float] = None,
