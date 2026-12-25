@@ -13,6 +13,7 @@ _BROWN_LOW, _BROWN_HIGH = (5, 50, 70), (25, 170, 255)
 _BROWN_SHARE_OPEN = 0.20  # full open box 0.45, sticker side of the box 0.10
 _CAPACITOR_MIN_AREA = 0.002
 _MAX_GAIN = 2.0
+_ITEM_CONTRAST = 2.2  # brightest to darkest part: 2.7 and more in our photos, up to 1.6 on an empty surface
 _EDGE_SHARE = 0.02  # share of the picture border a closed box may touch
 
 
@@ -46,8 +47,9 @@ class SceneDetector:
         """One frame on its own. None: something large is only partly in view."""
         scale = self._cfg["work_width"] / max(image.shape[:2])
         small = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        # Dim light: the brightest part is white in every scene we care about. Limited, or an empty belt turns white.
-        gain = min(_MAX_GAIN, max(1.0, 235 / max(1.0, float(np.percentile(small.max(axis=2), 99)))))
+        # Dim light: with an item in view the brightest part is white. An empty surface has no such contrast.
+        dark, bright = np.percentile(small.max(axis=2), (5, 99))
+        gain = min(_MAX_GAIN, max(1.0, 235 / max(1.0, bright))) if bright > _ITEM_CONTRAST * dark else 1.0
         hsv = cv2.cvtColor(cv2.convertScaleAbs(small, alpha=gain), cv2.COLOR_BGR2HSV)
         white = cv2.inRange(hsv, *self._white)
         brown = cv2.inRange(hsv, _BROWN_LOW, _BROWN_HIGH)

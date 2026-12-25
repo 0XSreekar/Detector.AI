@@ -64,3 +64,13 @@ def test_photos_in_other_light(name, expected, light):
 
 def test_dim_empty_belt_is_empty():
     assert SceneDetector(load_config()).look((belt() * 0.5).astype(np.uint8)) is Scene.EMPTY
+
+
+@pytest.mark.parametrize("colour", [(100, 100, 100), (130, 130, 130), (70, 72, 75), (30, 35, 45), (40, 45, 55)])
+def test_empty_grey_or_brown_surface_is_empty(colour):
+    side_light = np.linspace(0.65, 1, 1920)[None, :, None]
+    image = np.full((1080, 1920, 3), colour, np.uint8)
+    noise = np.random.default_rng(1).normal(0, 5, image.shape)
+    detector = SceneDetector(load_config())
+    assert detector.look(image) is Scene.EMPTY
+    assert detector.look(np.clip(image * side_light + noise, 0, 255).astype(np.uint8)) is Scene.EMPTY
