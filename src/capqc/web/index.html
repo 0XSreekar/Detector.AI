@@ -167,6 +167,129 @@
       display: flex;
     }
 
+    .camera-control {
+      border-top: 2px solid var(--border);
+      background: var(--surface-alt);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .camera-control[hidden],
+    .camera-control [hidden] {
+      display: none !important;
+    }
+
+    .camera-hint {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .camera-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .camera-zoom-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .camera-zoom-text {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .camera-zoom-value {
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--text);
+      min-width: 3.2em;
+      text-align: center;
+    }
+
+    .btn {
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--text);
+      background: var(--surface);
+      border: 2px solid var(--neutral-border);
+      padding: 8px 14px;
+      min-height: 44px;
+      cursor: pointer;
+    }
+
+    .btn:focus-visible {
+      outline: 3px solid var(--text);
+      outline-offset: 2px;
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-quiet {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .btn-quiet:hover:not(:disabled) {
+      border-color: var(--neutral-border);
+      background: var(--neutral-bg);
+    }
+
+    .btn-step {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 6px;
+      font-size: 1.35rem;
+      background: var(--neutral-bg);
+      border-color: var(--neutral-border);
+    }
+
+    .btn-step:hover:not(:disabled) {
+      border-color: var(--text);
+    }
+
+    .btn-reset {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 8px 10px;
+    }
+
+    .btn-main {
+      background: var(--neutral-bg);
+      border-color: var(--text);
+      color: var(--text);
+      padding: 8px 16px;
+    }
+
+    .btn-main:hover:not(:disabled) {
+      background: var(--surface);
+    }
+
+    .camera-error {
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--neutral-bg);
+      border: 2px solid var(--neutral-border);
+      padding: 6px 10px;
+    }
+
     .right-col {
       display: flex;
       flex-direction: column;
@@ -402,6 +525,23 @@
           <img id="videoFeed" src="/video" alt="Live camera feed">
           <div class="video-note" id="videoNote">Video not available — retrying</div>
         </div>
+        <div class="camera-control" id="cameraControl" hidden>
+          <div class="camera-hint" id="cameraHint" hidden>Adjust the camera: the whole box must be in view.</div>
+          <div class="camera-row" id="cameraCheckingRow" hidden>
+            <button type="button" class="btn btn-quiet" id="cameraAdjustBtn">Adjust camera</button>
+            <span class="camera-zoom-text" id="cameraZoomReadout">1.0x</span>
+          </div>
+          <div class="camera-row" id="cameraAdjustRow" hidden>
+            <div class="camera-zoom-group">
+              <button type="button" class="btn btn-step" id="cameraZoomOutBtn" aria-label="Zoom out">&minus;</button>
+              <span class="camera-zoom-value" id="cameraZoomValue" aria-live="polite">1.0x</span>
+              <button type="button" class="btn btn-step" id="cameraZoomInBtn" aria-label="Zoom in">+</button>
+              <button type="button" class="btn btn-quiet btn-reset" id="cameraZoomResetBtn">1x</button>
+            </div>
+            <button type="button" class="btn btn-main" id="cameraStartBtn">Start checking</button>
+          </div>
+          <div class="camera-error" id="cameraError" aria-live="polite" hidden></div>
+        </div>
       </section>
 
       <section class="right-col">
@@ -488,6 +628,9 @@
       var LOG_POLL_MS = 1000;
       var FETCH_TIMEOUT_MS = 1500;
       var VIDEO_RETRY_MS = 2000;
+      var ZOOM_STEP = 0.1;
+      var ZOOM_DEBOUNCE_MS = 400;
+      var CAMERA_SAVE_ERROR = "The camera setting was not saved. Try again.";
 
       var SYMBOLS = {
         GREEN: "\u2713",
@@ -512,6 +655,18 @@
         alertBar: document.getElementById("alertBar"),
         videoFeed: document.getElementById("videoFeed"),
         videoNote: document.getElementById("videoNote"),
+        cameraControl: document.getElementById("cameraControl"),
+        cameraHint: document.getElementById("cameraHint"),
+        cameraCheckingRow: document.getElementById("cameraCheckingRow"),
+        cameraAdjustBtn: document.getElementById("cameraAdjustBtn"),
+        cameraZoomReadout: document.getElementById("cameraZoomReadout"),
+        cameraAdjustRow: document.getElementById("cameraAdjustRow"),
+        cameraZoomOutBtn: document.getElementById("cameraZoomOutBtn"),
+        cameraZoomValue: document.getElementById("cameraZoomValue"),
+        cameraZoomInBtn: document.getElementById("cameraZoomInBtn"),
+        cameraZoomResetBtn: document.getElementById("cameraZoomResetBtn"),
+        cameraStartBtn: document.getElementById("cameraStartBtn"),
+        cameraError: document.getElementById("cameraError"),
         resultBanner: document.getElementById("resultBanner"),
         resultSymbol: document.getElementById("resultSymbol"),
         resultWord: document.getElementById("resultWord"),
@@ -535,6 +690,15 @@
 
       var lastVerdictKey = null;
       var videoRetryTimer = null;
+      var cameraState = null;
+      var lastStateData = null;
+      var stateConnected = false;
+      var pendingZoom = null;
+      var zoomTimer = null;
+      var zoomInFlight = false;
+      var cameraSeq = 0;
+      var cameraZoomSeq = 0;
+      var cameraError = "";
 
       function escapeHtml(value) {
         return String(value === null || value === undefined ? "" : value)
@@ -620,12 +784,15 @@
         var fps = Number(data.fps);
         els.fpsPill.textContent = (isFinite(fps) ? fps.toFixed(1) : "0.0") + " FPS";
 
-        // Error ALWAYS overrides any previous GREEN/RED/AMBER banner.
+        // Error ALWAYS overrides any previous GREEN/RED/AMBER banner, except while adjusting.
         var err = data.error ? String(data.error).trim() : "";
         var status = String(data.status || "NONE").toUpperCase();
         var message = data.message ? String(data.message) : "";
 
-        if (err.length > 0) {
+        if (isAdjusting()) {
+          showAlert("");
+          setBanner("NEUTRAL", SYMBOLS.NONE, "ADJUST", message || "Adjust the camera");
+        } else if (err.length > 0) {
           setBanner("NEUTRAL", SYMBOLS.ERROR, "ERROR", err);
           showAlert(err);
         } else {
@@ -758,16 +925,120 @@
         els.logBody.innerHTML = html;
       }
 
-      async function fetchJson(url) {
+      function clampZoom(value, cam) {
+        var minZ = (cam && typeof cam.min_zoom === "number" && isFinite(cam.min_zoom)) ? cam.min_zoom : 1.0;
+        var maxZ = (cam && typeof cam.max_zoom === "number" && isFinite(cam.max_zoom)) ? cam.max_zoom : 5.0;
+        var num = Number(value);
+        if (!isFinite(num)) {
+          num = minZ;
+        }
+        var rounded = Math.round(num * 10) / 10;
+        if (rounded < minZ) {
+          return Math.round(minZ * 10) / 10;
+        }
+        if (rounded > maxZ) {
+          return Math.round(maxZ * 10) / 10;
+        }
+        return rounded;
+      }
+
+      function formatZoom(value) {
+        var num = Number(value);
+        return (isFinite(num) ? num.toFixed(1) : "1.0") + "x";
+      }
+
+      function isValidCamera(data) {
+        return Boolean(
+          data
+          && typeof data === "object"
+          && typeof data.adjusting === "boolean"
+          && typeof data.zoom === "number"
+          && isFinite(data.zoom)
+        );
+      }
+
+      function isAdjusting() {
+        return Boolean(cameraState && cameraState.adjusting);
+      }
+
+      function clearPendingZoom() {
+        if (zoomTimer !== null) {
+          clearTimeout(zoomTimer);
+          zoomTimer = null;
+        }
+        pendingZoom = null;
+        zoomInFlight = false;
+      }
+
+      function refreshBannerIfConnected() {
+        if (stateConnected && lastStateData) {
+          renderState(lastStateData);
+        }
+      }
+
+      function renderCamera() {
+        if (!cameraState) {
+          els.cameraControl.hidden = true;
+          return;
+        }
+        els.cameraControl.hidden = false;
+        var shownZoom = pendingZoom !== null ? pendingZoom : cameraState.zoom;
+        var zoomText = formatZoom(shownZoom);
+
+        if (cameraState.adjusting) {
+          els.cameraHint.hidden = false;
+          els.cameraAdjustRow.hidden = false;
+          els.cameraCheckingRow.hidden = true;
+          els.cameraZoomValue.textContent = zoomText;
+          els.cameraZoomOutBtn.disabled = shownZoom <= cameraState.min_zoom + 0.001;
+          els.cameraZoomInBtn.disabled = shownZoom >= cameraState.max_zoom - 0.001;
+        } else {
+          els.cameraHint.hidden = true;
+          els.cameraAdjustRow.hidden = true;
+          els.cameraCheckingRow.hidden = false;
+          els.cameraZoomReadout.textContent = zoomText;
+        }
+
+        if (cameraError) {
+          els.cameraError.textContent = cameraError;
+          els.cameraError.hidden = false;
+        } else {
+          els.cameraError.textContent = "";
+          els.cameraError.hidden = true;
+        }
+      }
+
+      function hideCamera() {
+        var wasAdjusting = isAdjusting();
+        cameraState = null;
+        cameraError = "";
+        clearPendingZoom();
+        renderCamera();
+        if (wasAdjusting !== isAdjusting()) {
+          refreshBannerIfConnected();
+        }
+      }
+
+      async function fetchJson(url, options) {
         var controller = typeof AbortController === "function" ? new AbortController() : null;
         var timer = controller ? setTimeout(function () { controller.abort(); }, FETCH_TIMEOUT_MS) : null;
+        var init = {
+          cache: "no-store",
+          signal: controller ? controller.signal : undefined
+        };
+        if (options && typeof options === "object") {
+          for (var key in options) {
+            if (Object.prototype.hasOwnProperty.call(options, key)) {
+              init[key] = options[key];
+            }
+          }
+        }
         try {
-          var response = await fetch(url, {
-            cache: "no-store",
-            signal: controller ? controller.signal : undefined
-          });
+          var response = await fetch(url, init);
           if (!response.ok) {
-            throw new Error("HTTP " + response.status);
+            var httpErr = new Error("HTTP " + response.status);
+            httpErr.status = response.status;
+            throw httpErr;
           }
           return await response.json();
         } finally {
@@ -780,11 +1051,163 @@
       async function fetchState() {
         try {
           var data = await fetchJson("/state");
+          stateConnected = true;
+          lastStateData = data;
           renderState(data);
         } catch (_err) {
+          stateConnected = false;
           showDisconnected("No connection to QC app. Do not pass boxes.");
         }
       }
+
+      function fetchCamera() {
+        var seq = cameraSeq;
+        fetchJson("/camera").then(function (data) {
+          if (seq !== cameraSeq) {
+            return;
+          }
+          if (!isValidCamera(data)) {
+            hideCamera();
+            return;
+          }
+          var wasAdjusting = isAdjusting();
+          var keepZoom = zoomTimer !== null || pendingZoom !== null || zoomInFlight;
+          var nextMin = (typeof data.min_zoom === "number" && isFinite(data.min_zoom)) ? data.min_zoom : 1.0;
+          var nextMax = (typeof data.max_zoom === "number" && isFinite(data.max_zoom)) ? data.max_zoom : 5.0;
+          cameraState = {
+            adjusting: data.adjusting,
+            zoom: (keepZoom && cameraState) ? cameraState.zoom : data.zoom,
+            min_zoom: nextMin,
+            max_zoom: nextMax
+          };
+          renderCamera();
+          if (wasAdjusting !== isAdjusting()) {
+            refreshBannerIfConnected();
+          }
+        }).catch(function (err) {
+          if (seq !== cameraSeq) {
+            return;
+          }
+          if (err && err.status === 404) {
+            hideCamera();
+          }
+        });
+      }
+
+      function postCamera(body, zoomSeqAtStart) {
+        var includesZoom = Object.prototype.hasOwnProperty.call(body, "zoom");
+        if (includesZoom) {
+          zoomInFlight = true;
+        }
+        cameraSeq += 1;
+        fetchJson("/camera", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }).then(function (data) {
+          if (includesZoom && zoomSeqAtStart === cameraZoomSeq) {
+            zoomInFlight = false;
+            pendingZoom = null;
+          }
+          if (!isValidCamera(data)) {
+            cameraError = CAMERA_SAVE_ERROR;
+            renderCamera();
+            return;
+          }
+          var wasAdjusting = isAdjusting();
+          var prevMin = cameraState ? cameraState.min_zoom : 1.0;
+          var prevMax = cameraState ? cameraState.max_zoom : 5.0;
+          cameraSeq += 1;
+          cameraError = "";
+          cameraState = {
+            adjusting: data.adjusting,
+            zoom: data.zoom,
+            min_zoom: (typeof data.min_zoom === "number" && isFinite(data.min_zoom)) ? data.min_zoom : prevMin,
+            max_zoom: (typeof data.max_zoom === "number" && isFinite(data.max_zoom)) ? data.max_zoom : prevMax
+          };
+          renderCamera();
+          if (wasAdjusting !== isAdjusting()) {
+            refreshBannerIfConnected();
+          }
+        }).catch(function () {
+          if (includesZoom && zoomSeqAtStart === cameraZoomSeq) {
+            zoomInFlight = false;
+            pendingZoom = null;
+          }
+          cameraError = CAMERA_SAVE_ERROR;
+          renderCamera();
+        });
+      }
+
+      function queueZoom(nextZoom) {
+        if (!cameraState) {
+          return;
+        }
+        pendingZoom = clampZoom(nextZoom, cameraState);
+        cameraZoomSeq += 1;
+        cameraSeq += 1;
+        cameraError = "";
+        var zSeq = cameraZoomSeq;
+        if (zoomTimer !== null) {
+          clearTimeout(zoomTimer);
+        }
+        renderCamera();
+        zoomTimer = setTimeout(function () {
+          zoomTimer = null;
+          postCamera({ zoom: pendingZoom }, zSeq);
+        }, ZOOM_DEBOUNCE_MS);
+      }
+
+      function setAdjusting(nextAdjusting) {
+        if (!cameraState) {
+          return;
+        }
+        var body = { adjusting: Boolean(nextAdjusting) };
+        var zSeq = cameraZoomSeq;
+        if (zoomTimer !== null) {
+          clearTimeout(zoomTimer);
+          zoomTimer = null;
+        }
+        if (pendingZoom !== null) {
+          cameraZoomSeq += 1;
+          zSeq = cameraZoomSeq;
+          body.zoom = pendingZoom;
+        }
+        postCamera(body, zSeq);
+      }
+
+      function pollStateAndCamera() {
+        fetchState();
+        fetchCamera();
+      }
+
+      els.cameraAdjustBtn.addEventListener("click", function () {
+        setAdjusting(true);
+      });
+
+      els.cameraStartBtn.addEventListener("click", function () {
+        setAdjusting(false);
+      });
+
+      els.cameraZoomOutBtn.addEventListener("click", function () {
+        if (!cameraState) {
+          return;
+        }
+        var current = pendingZoom !== null ? pendingZoom : cameraState.zoom;
+        queueZoom(current - ZOOM_STEP);
+      });
+
+      els.cameraZoomInBtn.addEventListener("click", function () {
+        if (!cameraState) {
+          return;
+        }
+        var current = pendingZoom !== null ? pendingZoom : cameraState.zoom;
+        queueZoom(current + ZOOM_STEP);
+      });
+
+      els.cameraZoomResetBtn.addEventListener("click", function () {
+        queueZoom(1.0);
+      });
 
       async function fetchLog() {
         try {
@@ -813,9 +1236,9 @@
         }
       });
 
-      fetchState();
+      pollStateAndCamera();
       fetchLog();
-      setInterval(fetchState, STATE_POLL_MS);
+      setInterval(pollStateAndCamera, STATE_POLL_MS);
       setInterval(fetchLog, LOG_POLL_MS);
     })();
   </script>
