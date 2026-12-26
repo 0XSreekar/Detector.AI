@@ -1,5 +1,5 @@
 # STATUS: OPUS
-State: ready for BOSS to test with the phone (connected, running at 1x)
+State: ready for BOSS to test on a moving belt with the phone
 
 ## Done
 - Contracts, settings, `config.py`, `scene.py`, `session.py`, `main.py`. All modules are joined.
@@ -50,8 +50,8 @@ Real photos moved over a dark belt through the whole app, at the size seen from 
 |---|---|---|
 | 3 cm/s | 3 of 3 capacitors, sticker read | 3 of 3, sticker read |
 | 5 cm/s | 3 of 3, sticker read | two runs: 2 of 3 with one Amber, and 3 of 3. Sticker read |
-| 10 cm/s | 3 of 3, sticker read | 0 of 3, all Amber, sticker read |
-| 20 cm/s | 3 of 3, **sticker not read** | 0 of 3, **sticker not read** |
+| 10 cm/s | 3 of 3, sticker read | 0 of 3, all Amber, sticker read. **26 Dec: 3 of 3** |
+| 20 cm/s | 3 of 3, **sticker not read**. **26 Dec: sticker read** | 0 of 3, **sticker not read**. 26 Dec: 1 of 3 |
 
 - No wrong value, and each capacitor was counted once.
 - With white floor tiles beside the cloth the app says "Item is not fully in view" and reads nothing. The belt or cloth must fill the picture.
@@ -73,14 +73,16 @@ Moving capacitors through the real reader, random direction, light and noise. Th
 
 | Blur in the 4K picture | Read, 25 Dec | Read, 26 Dec | Wrong |
 |---|---|---|---|
-| All, 0 to 15 pixels | 20 of 180 (11%) | 274 of 360 (76%) | 0 |
-| Up to 6 pixels | 20 of 105 | 203 of 210 (97%) | 0 |
-| 7 to 15 pixels | 0 of 75 | 71 of 150 (47%) | 0 |
+| All, 0 to 15 pixels | 20 of 180 (11%) | 281 of 360 (78%) | 0 |
+| Up to 6 pixels | 20 of 105 | 198 of 210 (94%) | 0 |
+| 7 to 15 pixels | 0 of 75 | 83 of 150 (55%) | 0 |
 
-- The rest is Amber, never a wrong rating. Of 300 moving capacitors with a rating that is not ours, none was taken for one of ours (166 Red, 134 Amber).
+- The rest is Amber, never a wrong rating. Of 300 moving capacitors with a rating that is not ours, none was taken for one of ours (162 Red, 138 Amber).
+- The network that is in the app was trained with all 14 labels. In the same test it read 293 of 360, also with 0 wrong, and took none of 300 other ratings for ours. That is not a fair test of reading, but a fair search for wrong ones.
+- **Sonnet found a wrong Green in the version before:** a 2.50 whose print lay further to the side than in any training picture was read as 2.25. The networks were trained again with wider positions, and without the text reader at least 30% of the single pictures must now show the whole rating. All 11 of its moving tests pass.
 - 6 pixels of blur are about 0.6 mm of movement during one exposure at 30 cm distance: 6 cm/s at 1/100 s, 30 cm/s at 1/500 s.
-- **99.9% cannot be claimed.** 0 wrong in 660 means the true share of wrong readings is probably below 0.5%. To show 99.9%, about 3,000 real readings without a mistake are needed.
-- The model in the app was trained with all 14 labels, so it cannot be tested fairly any more. The test model without 7 of them is in `qc-train-data/night_26dec`.
+- **99.9% cannot be claimed.** 0 wrong in 1,320 simulated ones means a true share below about 0.25% in this simulation, and Sonnet has shown once that a simulation can miss a case. To show 99.9%, about 3,000 real readings without a mistake are needed.
+- The test model without 7 of the labels and all test scripts are in `qc-train-data/night_26dec`.
 
 Counting, the one real full box with new wires drawn in eight colours, 14 boxes each: 107 of 112 exact, 1 Amber, 4 Red with a wrong number, 0 wrong Green. With the model before: 35 of 96 exact. Shine or a plain disc in an empty place was taken for a capacitor in 0 of 40 (after the first training round: 18 of 40).
 
@@ -97,18 +99,18 @@ Counting, the one real full box with new wires drawn in eight colours, 14 boxes 
 3. A box is counted open and taken away, then another box arrives already closed with a matching sticker. This now also needs 50 capacitors read.
 4. A capacitor that is read twice (lost from view and found again) can hide a missing one in the number read.
 5. The digits on the sticker have no shape check. One light bar turned 2.50 into 2.30 or 2.51, and 50 into 5 or 57. All of these end Red, a wrong Red. Damage that turns another rating or quantity into the right one was not found, but is possible. Test left failing.
-6. A white cap with a dark spot in its middle lies in a hole. From above it looks like a capacitor top. Accepted by Opus.
+6. A plain white cap lies in a hole with one or two wires across it. From above it looks like a capacitor top. Accepted by Opus: a cap without its two sockets does not occur in the factory.
+7. The sticker of box 1 is never read, box 2 arrives already closed and was never opened: its good sticker gives Green with the count of box 1. The app cannot tell this from "show the closed box again".
+8. A digit whose middle bar is washed out: 2.80 or 2.08 can look like 2.00, also to a person.
 
 ## Tests run and their results
-| Suite | Result |
-|---|---|
-| `tests/integration` | 169 passed |
-| `tests/antigravity/test_web.py` | 7 passed |
-| `tests/antigravity` | 104 passed |
-| `tests/codex -m "not phone"` | 163 passed (7 of them new), 1 phone test not run |
-| `tests/verify -m "not phone"` | 48 passed, 2 failed (known ways 1 and 5) |
+26 Dec 2026, 07:00, everything joined, the networks of that night installed:
 
-Sonnet, commit 1b692b2: `main.py` PASS, `trained_lids.py` FAIL. No Green for a plain hole at any of the 50 places. One wrong Green: a white disc in a hole with one dark wire across it, at 5 of 50 places (the OpenCV counter: 50 of 50). It stays open: no such thing was seen in a real box. The wrong Red on a full box turned 225 degrees is fixed by the disagreement rule. Sonnet has not checked that rule. Other files: PASS except `sticker_reader.py` (known way 5).
+| Tests | Result |
+|---|---|
+| `tests/integration` and `tests/antigravity` | 279 passed |
+| `tests/codex -m "not phone"` | 286 passed, 1 phone test not run |
+| `tests/verify` | see `status/SONNET.md` |
 
 ## Trained model against the OpenCV counter
 Edited copies of the two training photos, so these numbers are better than real life will be.
@@ -125,7 +127,8 @@ Whole app with the trained model, on made videos: full box Green 50/50, one miss
 
 ## Not tested
 - On the phone: reading and counting after **Start checking**, a sticker, a full box of 50, a Green box, a belt.
-- Sonnet has not checked Adjust, the auto zoom (`close_up.py`) or the live count.
+- Sonnet has not attacked Adjust, the auto zoom (`close_up.py`) or the live count.
+- `--fast` and `--light` on the phone.
 - A real belt, real moving capacitors, real light, worn prints, a real photo of touching capacitors.
 - A real box with a capacitor missing. All holes were painted into the photo. Only two real photos of open boxes exist.
 - The trained model on a real box that was not in its training. The model that had never seen the full-box photo counted 50 of 50 in it, but was unsure about holes.
