@@ -26,4 +26,7 @@ Photos taken by hand. None is from a moving belt or from the final camera positi
 | `box_on_cloth.jpg` | Live phone view, right part cut off: 4 standing, 1 lying 2.25 MFD |
 | `cloth_with_flowers.jpg` | The same view with the box painted out. No capacitor |
 | `labels/` | 14 real capacitors, upright, 960 x 510, cut so that the word CAPACITORS is always at the same place. For `scripts/train_rating.py`. Name = rating |
+| `box_closed_on_wood.jpg` | Live phone view, right part cut off: closed box not whole in view, 2.25 MFD capacitor beside it, brown table |
+| `box_open_9_on_wood.jpg` | The same table: open box, 9 standing |
+| `box_1_lying_close.jpg` | Open box larger than the picture: 1 lying 2.25 MFD, the others cut off |
 | `box_full_50.jpg` | Factory box, 50 capacitors, 10 rows of 5 |

@@ -87,6 +87,15 @@ Moving capacitors through the real reader, random direction, light and noise. Th
 
 Counting, the one real full box with new wires drawn in eight colours, 14 boxes each: 107 of 112 exact, 1 Amber, 4 Red with a wrong number, 0 wrong Green. With the model before: 35 of 96 exact. Shine or a plain disc in an empty place was taken for a capacitor in 0 of 40 (after the first training round: 18 of 40).
 
+## Phone test, 26 Dec 2026, on a brown wooden table (1x, normal speed)
+- Fault found: the wood has the colour of cardboard, so every view was an open box. The sticker and a single capacitor were never read. Fixed in `scene.py`: brown is a table if it lies around a printed closed box, or runs from edge to edge with nothing large on it, and no capacitor tops stand there.
+- A closed box that is larger than the picture is read now, if it shows box print. A bad or half sticker is then tried again, not judged. A Green sticker needs its text clear of the picture's edge.
+- A capacitor beside the closed box was taken for a second sticker (Amber). It is hidden from the sticker reader now.
+- In an open box, a label is shown also while the count is not clear.
+- Live after the fix, one showing each: sticker 2.50 and 50 read, capacitor lying on the wood 2.25 Green, open box 7 standing counted right.
+- Still wrong in that box: 2 lying capacitors not found, given to Codex.
+- Shoes and floor beside the table were taken for capacitors ("Print unclear", "Left the view"). Only the belt or table may be in view.
+
 ## What does not work yet
 - When a capacitor is missing, the Red number can be wrong by one or more, because hidden tops are not counted.
 - Many wires over the tops, or a flap: Amber, "Move the wires".
@@ -128,7 +137,7 @@ Edited copies of the two training photos, so these numbers are better than real 
 Whole app with the trained model, on made videos: full box Green 50/50, one missing Red 49, about 30 pictures a second.
 
 ## Not tested
-- On the phone: reading and counting after **Start checking**, a sticker, a full box of 50, a Green box, a belt.
+- On the phone: a full box of 50, a Green box, a belt. The sticker was read live only a few times, always the same one.
 - Sonnet has not attacked Adjust, the auto zoom (`close_up.py`) or the live count.
 - `--fast` and `--light` on the phone.
 - A real belt, real moving capacitors, real light, worn prints, a real photo of touching capacitors.

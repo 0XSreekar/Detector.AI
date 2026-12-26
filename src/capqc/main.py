@@ -114,6 +114,13 @@ def add_camera_routes(app, camera: Camera) -> None:
         return camera.set(change.adjusting, change.zoom, change.detecting)
 
 
+def _at_the_edge(overlays: list, image: np.ndarray) -> bool:
+    """Text that touches the edge of the picture can miss a digit. Without marks nobody can tell."""
+    size = np.array(image.shape[1::-1])
+    points = np.array([p for mark in overlays for p in mark.points])
+    return not len(points) or bool((points < .03 * size.max()).any() or (points > size - .03 * size.max()).any())
+
+
 class Pipeline:
     """One frame in, the shared state updated. The readers are passed in, so tests can replace them."""
 
@@ -124,7 +131,7 @@ class Pipeline:
         self._alarm, self._close_up, self._loose = alarm, close_up, loose
         self._marks, self._smooth = ([], None, ""), False
         self._loose_seen, self._loose_time, self._inset = None, 0.0, (None, "")
-        self._scenes = SceneDetector(cfg)
+        self._scenes = SceneDetector(cfg, loose.find_tops if loose else None)
         self.session = BoxSession(cfg)
         self._scene = Scene.EMPTY
         self._belt_seen = True
@@ -175,7 +182,8 @@ class Pipeline:
         else:
             self._stickers.reset()
             self._label_done = False
-            self._belt_seen = False
+            # A side that is still coming in can belong to a new open box, so that box must count as new.
+            self._belt_seen = self._belt_seen and self._scenes.cut_off
         self._scene = scene
         self._state.update(scene=scene)
         if scene is Scene.EMPTY:
@@ -274,18 +282,19 @@ class Pipeline:
         if result is not None:
             self.session.add_count(result)
             kept, reds = self.session.count, self.session.capacitor_reds
-            seen = self._count_loose(frame) if kept.count < 25 else None  # too few for the pattern of a full box
-            if seen:
-                text, shown, picture = self._read_close(frame)
+            if kept.count < 25:  # too few for the pattern of a full box
+                seen = self._count_loose(frame)
+                text, shown, picture = self._read_close(frame)  # a label can be clear while the count is not
                 self._inset = picture, text
                 last = self._state.snapshot()["last_capacitor"]
                 if last is None or last["reason"] == _TEST:  # a real reading stays
                     self._state.update(last_capacitor=shown)
-                self._state.update(count=dataclasses.replace(kept, count=sum(seen)),
+                counted = f"Capacitors in the box: {words(seen)}" if seen else "The capacitor tops are not clear"
+                self._state.update(count=dataclasses.replace(kept, count=sum(seen)) if seen else kept,
                                    status=Status.RED if reds else kept.status,
-                                   message=". ".join([f"Capacitors in the box: {words(seen)}. A full box has 50",
+                                   message=". ".join([f"{counted}. A full box has 50",
                                                       *([f"Label: {text}"] if shown else []), *reds]))
-                return self._loose_marks(seen)
+                return self._loose_marks(seen) if seen else self._counter.overlays()
             self._state.update(count=kept, status=Status.RED if reds else kept.status,
                                message=". ".join([*reds, kept.reason]))
         return self._counter.overlays()
@@ -293,8 +302,17 @@ class Pipeline:
     def _read_sticker(self, frame: Frame):
         if self._label_done:
             return self._stickers.overlays()
-        self._judge_label(self._stickers.update(frame))
-        return self._stickers.overlays()
+        if self._scenes.beside:  # the print of a capacitor beside the box is not a second sticker
+            frame = dataclasses.replace(frame, image=frame.image.copy())
+            for x, y, w, h in self._scenes.beside:
+                frame.image[y:y + h, x:x + w] = 128
+        label, overlays = self._stickers.update(frame), self._stickers.overlays()
+        if label and self._scenes.cut_off and (label.status is Status.RED or
+                                               label.status is Status.GREEN and _at_the_edge(overlays, frame.image)):
+            self._stickers.reset()  # the rest of the sticker can still come into view
+            return overlays
+        self._judge_label(label)
+        return overlays
 
     def _judge_label(self, label) -> None:
         if label is None:

@@ -13,7 +13,7 @@ _FRAMES, _AGREE = 9, 7
 
 class LooseCounter:
     def __init__(self, find_tops: Callable, find_lying: Callable) -> None:
-        self._find_tops, self._find_lying = find_tops, find_lying
+        self.find_tops, self._find_lying = find_tops, find_lying
         self.reset()
 
     def reset(self) -> None:
@@ -24,7 +24,7 @@ class LooseCounter:
 
     def update(self, image: np.ndarray) -> Optional[Tuple[int, int]]:
         """(standing, lying) that 7 of 9 pictures agreed on. It stays until others agree, or 9 pictures are in doubt."""
-        tops = self._find_tops(image)
+        tops = self.find_tops(image)
         lying = self._find_lying(image, tops)
         now = len(tops), len(lying)
         self._votes.append(now)
