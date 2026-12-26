@@ -100,3 +100,13 @@ def test_missing_model_file_falls_back(monkeypatch, tmp_path):
     other = {**cfg, "lids": {**cfg["lids"], "model": str(tmp_path / "none.pt")}}
     pipeline = main.build(other, AppState())
     assert isinstance(pipeline._counter._detector, CircleLidDetector)
+
+
+@needs_model
+@pytest.mark.parametrize("spot", [(490, 219), (496, 922), (497, 1142)])
+def test_plain_disc_under_two_coloured_wires_is_not_green(detector, spot):
+    image = holed([spot], cap=True)
+    x, y = spot
+    cv2.line(image, (x - 75, y - 24), (x + 75, y - 2), (30, 30, 200), 8, cv2.LINE_AA)
+    cv2.line(image, (x - 75, y + 4), (x + 75, y + 26), (200, 80, 30), 8, cv2.LINE_AA)
+    assert count(detector, seen(image)).status is not Status.GREEN

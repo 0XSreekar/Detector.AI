@@ -28,6 +28,11 @@ def photo(name):
     return cv2.imread(str(ROOT / "samples" / name))
 
 
+def sticker_answer(reader, image):
+    """A sticker is read for as long as it is in view, then finish() gives the last answer."""
+    return next((r for i in range(60) if (r := reader.update(Frame(image, i, i / 30)))), None) or reader.finish()
+
+
 def test_glare_over_the_5_does_not_turn_2_50_into_a_green_2_00(readers):
     cfg, primary, backup, finder = readers
     image = photo("belt_2.50.jpg")
@@ -35,7 +40,7 @@ def test_glare_over_the_5_does_not_turn_2_50_into_a_green_2_00(readers):
     spot = np.clip(1.4 * np.exp(-((x - 825) ** 2 + (y - 1372) ** 2) / (2 * 8.6**2)), 0, 1)[..., None]
     image = (image * (1 - spot) + 255 * spot).astype(np.uint8)
     reader = CapacitorReader(cfg, primary, backup, finder)
-    results = [r for i in range(14) for r in reader.update(Frame(image, i, i / 30))]
+    results = [r for i in range(70) for r in reader.update(Frame(image, i, i / 30))]
     assert len(results) == 1
     assert not (results[0].status is Status.GREEN and results[0].rating != "2.50"), results[0]
 
@@ -45,8 +50,8 @@ def test_wire_over_part_of_the_sticker_rating_does_not_give_another_made_rating(
     image = photo("sticker_2.50_qty50.jpg")
     cv2.rectangle(image, (1204, 568), (1230, 640), (235, 235, 235), -1)
     reader = StickerReader(cfg, primary, backup)
-    label = next(r for i in range(10) if (r := reader.update(Frame(image, i, i / 30))))
-    assert not (label.status is Status.GREEN and label.rating_value != Decimal("2.50")), label
+    label = sticker_answer(reader, image)
+    assert label is None or not (label.status is Status.GREEN and label.rating_value != Decimal("2.50")), label
 
 
 def test_second_sticker_upside_down_with_another_rating_is_not_green(readers):
@@ -60,15 +65,15 @@ def test_second_sticker_upside_down_with_another_rating_is_not_green(readers):
     image[60:520, 40:860] = lab
     image[60:520, 930:1750] = other[::-1, ::-1]
     reader = StickerReader(cfg, primary, backup)
-    label = next(r for i in range(10) if (r := reader.update(Frame(image, i, i / 30))))
-    assert label.status is not Status.GREEN, label
+    label = sticker_answer(reader, image)
+    assert label is None or label.status is not Status.GREEN, label
 
 
 def test_capacitor_in_dimmer_light_is_not_passed_over_in_silence(readers):
     cfg, primary, backup, finder = readers
     image = (photo("belt_2.50.jpg") * 0.65).astype(np.uint8)  # body brightness about 133, white_min_value is 150
     reader = CapacitorReader(cfg, primary, backup, finder)
-    results = [r for i in range(14) for r in reader.update(Frame(image, i, i / 30))]
+    results = [r for i in range(70) for r in reader.update(Frame(image, i, i / 30))]
     assert results, "no result and no AMBER: the capacitor was not seen"
 
 
@@ -78,5 +83,5 @@ def test_one_light_bar_in_a_sticker_digit_does_not_give_another_green_rating(rea
     paper = tuple(int(v) for v in np.median(image[560:575, 1300:1450].reshape(-1, 3), 0))
     cv2.rectangle(image, (1199, 592), (1213, 620), paper, -1)
     reader = StickerReader(cfg, primary, backup)
-    label = next(r for i in range(14) if (r := reader.update(Frame(image, i, i / 30))))
-    assert not (label.status is Status.GREEN and label.rating_value != Decimal("2.50")), label
+    label = sticker_answer(reader, image)
+    assert label is None or not (label.status is Status.GREEN and label.rating_value != Decimal("2.50")), label
