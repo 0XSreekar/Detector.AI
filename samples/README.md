@@ -29,4 +29,5 @@ Photos taken by hand. None is from a moving belt or from the final camera positi
 | `box_closed_on_wood.jpg` | Live phone view, right part cut off: closed box not whole in view, 2.25 MFD capacitor beside it, brown table |
 | `box_open_9_on_wood.jpg` | The same table: open box, 9 standing |
 | `box_1_lying_close.jpg` | Open box larger than the picture: 1 lying 2.25 MFD, the others cut off |
+| `box_7_standing_2_lying.jpg` | Live phone view, cut: 7 standing, 2 lying (one with print, one blank) |
 | `box_full_50.jpg` | Factory box, 50 capacitors, 10 rows of 5 |

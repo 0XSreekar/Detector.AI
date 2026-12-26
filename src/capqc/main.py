@@ -5,6 +5,7 @@ import argparse
 import dataclasses
 import logging
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -40,6 +41,11 @@ _ALARM = "for i in 1 2 3; do afplay /System/Library/Sounds/Sosumi.aiff; done"  #
 
 def sound_alarm() -> None:
     """Three warning sounds from this computer, without holding up the video."""
+    if sys.platform == "win32":
+        import winsound
+        threading.Thread(target=lambda: [winsound.PlaySound("SystemHand", winsound.SND_ALIAS) for _ in range(3)],
+                         daemon=True).start()
+        return
     try:
         subprocess.Popen(["/bin/sh", "-c", _ALARM], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError as error:
@@ -389,6 +395,11 @@ def build(cfg: dict, state: AppState) -> Pipeline:
                     close_up=CloseUpReader(CloseUp(cfg, *[PrimaryReader(cfg["capacitor"]["reader"])] * 2)), loose=loose)
 
 
+def _live(source: str) -> bool:
+    """A camera that can come back, not a file that ends."""
+    return source.split(":")[0] in ("phone", "webcam")
+
+
 def run(cfg: dict, state: AppState, source: str, stop: threading.Event,
         camera: Optional[Camera] = None) -> None:
     from capqc.capture import open_source
@@ -436,16 +447,16 @@ def run(cfg: dict, state: AppState, source: str, stop: threading.Event,
                     shower.join(timeout=5)
             if camera and camera.zoom != zoom:
                 continue
-            if source != "phone":
+            if not _live(source):
                 state.update(message="The video has ended")
                 return
-            raise SourceError("The phone video has stopped")
+            raise SourceError("The camera video has stopped")
         except SourceError as error:
             log.error("%s", error)
             state.update(error=str(error), status=Status.NONE)
-            if source != "phone":
+            if not _live(source):
                 return
-            state.update(message="Waiting for the phone")
+            state.update(message=f"Waiting for the {source.split(':')[0]}")
             stop.wait(_RETRY_SECONDS)
 
 
@@ -464,7 +475,8 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Capacitor QC, live")
     parser.add_argument("--config", help="settings file, default config/config.yaml")
-    parser.add_argument("--source", help='"phone", or a video or image file. Default: capture.source')
+    parser.add_argument("--source", help='"phone", "webcam" ("webcam:1" for the second one), '
+                                         'or a video or image file. Default: capture.source')
     parser.add_argument("--fast", action="store_true",
                         help="phone camera at 120 pictures a second: less blur of moving items, darker picture")
     parser.add_argument("--light", action="store_true", help="switch the phone's light on")
@@ -479,7 +491,7 @@ def main() -> None:
     state = AppState()
     stop = threading.Event()
     source = args.source or cfg["capture"]["source"]
-    camera = Camera(cfg["capture"]["zoom"]) if source == "phone" else None
+    camera = Camera(cfg["capture"]["zoom"]) if _live(source) else None
     app = create_app(state)
     if camera:
         add_camera_routes(app, camera)

@@ -93,8 +93,14 @@ Counting, the one real full box with new wires drawn in eight colours, 14 boxes 
 - A capacitor beside the closed box was taken for a second sticker (Amber). It is hidden from the sticker reader now.
 - In an open box, a label is shown also while the count is not clear.
 - Live after the fix, one showing each: sticker 2.50 and 50 read, capacitor lying on the wood 2.25 Green, open box 7 standing counted right.
-- Still wrong in that box: 2 lying capacitors not found, given to Codex.
+- 2 lying capacitors in that box were not found in the grey light. Fixed by Codex: 2 of 2 in that picture, no new false ones in the sample photos. Not tried live yet.
 - Shoes and floor beside the table were taken for capacitors ("Print unclear", "Left the view"). Only the belt or table may be in view.
+
+## Windows and webcam, 26 Dec 2026
+- `--source webcam` by Codex, `INSTALL.bat`, `START.bat` and `WINDOWS.md` by Opus. All packages exist for Windows with Python 3.12 (checked with pip, nothing installed).
+- **Not tried on a Windows PC or with a real webcam.** The webcam code was tested with a made-up camera only.
+- Live phone pictures made smaller: at 1920x1080 the label was read in 3 of 3 and the sticker in 3 of 3, at 1280x720 the label in 0 of 3 and the sticker in 2 of 3.
+- Without the graphics chip of the Mac: 75 to 83 ms a picture with a capacitor, 170 ms with a full box.
 
 ## What does not work yet
 - When a capacitor is missing, the Red number can be wrong by one or more, because hidden tops are not counted.

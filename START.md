@@ -113,3 +113,7 @@ Avoid strong light spots on the open box. Keep loose capacitors off the belt bes
 | Codex or Antigravity is out of quota | Tell Opus: `Codex is not available. Use a Claude builder agent for tasks/CODEX.md.` Do not buy credits |
 | Antigravity writes no files | Open a terminal in `qc-antigravity`, run `agy` once and trust the folder. Then tell Opus to start it again |
 | The phone is not found | Run `adb devices`. If it says `unauthorized`, tap **Allow** on the phone |
+
+## On a Windows PC with a webcam
+
+See [WINDOWS.md](WINDOWS.md).

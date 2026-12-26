@@ -1,4 +1,4 @@
-"""Live video from the phone, a video file or one image. Always the newest frame, never a backlog."""
+"""Live video from a phone, webcam, video file or image. Always the newest frame, never a backlog."""
 from __future__ import annotations
 
 import logging
@@ -6,6 +6,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -30,9 +31,13 @@ _log = logging.getLogger(__name__)
 class _NewestFrame:
     """Runs `read` in a thread and hands out only its newest picture. `read` returns None at the end."""
 
-    def __init__(self, read: Callable[[], Optional[np.ndarray]], stop: Callable[[], None] = lambda: None) -> None:
+    def __init__(
+        self, read: Callable[[], Optional[np.ndarray]], stop: Callable[[], None] = lambda: None,
+        *, finish: Callable[[], None] = lambda: None,
+    ) -> None:
         self._read = read
         self._stop = stop
+        self._finish = finish
         self._changed = threading.Condition()
         self._frame: Optional[Frame] = None
         self._error: Optional[Exception] = None
@@ -58,6 +63,8 @@ class _NewestFrame:
                 index += 1
         except Exception as error:  # handed to the caller of frames(), never lost in the thread
             self._error = error
+        finally:
+            self._finish()  # Only the reader can safely release a webcam, even if close() times out.
         with self._changed:
             self._ended = True
             self._changed.notify_all()
@@ -94,13 +101,83 @@ class _NewestFrame:
 
 
 def open_source(spec: Union[str, Path], cfg: dict, zoom: Optional[float] = None) -> VideoSource:
-    """`"phone"`, or a path to a video or an image. `zoom` replaces the zoom in the settings (phone only)."""
+    """Open phone, webcam[:index], or a video or image file. Zoom applies to cameras only."""
     if str(spec) == "phone":
         return _open_phone(cfg["capture"], zoom)
+    webcam = re.fullmatch(r"webcam(?::([0-9]+))?", str(spec))
+    if webcam:
+        return _open_webcam(int(webcam[1] or 0), cfg["capture"]["zoom"] if zoom is None else zoom)
     path = Path(spec).expanduser()
     if not path.is_file():
         raise SourceError(f"File not found: {path}")
     return _open_image(path) if cv2.haveImageReader(str(path)) else _open_video(path)
+
+
+def _open_webcam(index: int, zoom: float) -> _NewestFrame:
+    missing = ("No webcam found. Connect it, close other programs that use it, "
+               "and allow camera access in the Windows settings.")
+    backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+    try:
+        camera = cv2.VideoCapture(index, backend)
+    except cv2.error as error:
+        raise SourceError(missing) from error
+
+    def picture() -> Optional[np.ndarray]:
+        try:
+            ok, image = camera.read()
+        except cv2.error:
+            return None
+        return image if ok else None
+
+    def try_size(width: int, height: int) -> Optional[np.ndarray]:
+        camera.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        camera.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        camera.set(cv2.CAP_PROP_FPS, 30)
+        camera.set(cv2.CAP_PROP_AUTOFOCUS, 1)
+        camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return picture()
+
+    try:
+        if not camera.isOpened():
+            raise SourceError(missing)
+        camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        best = None
+        for width, height in ((3840, 2160), (1920, 1080), (1280, 720)):
+            first = try_size(width, height)
+            if first is None:
+                continue
+            h, w = first.shape[:2]
+            if w >= 0.9 * width:
+                break
+            if best is None or w > best[0]:
+                best = (w, h)
+        else:
+            first = try_size(*best) if best else None
+            if first is None:
+                raise SourceError(missing)
+    except BaseException:
+        camera.release()
+        raise
+
+    h, w = first.shape[:2]
+    if w < 1920:
+        _log.warning("The webcam gives only %dx%d. Small print needs 1920x1080.", w, h)
+    else:
+        _log.info("Webcam %d at %dx%d", index, w, h)
+    waiting = [first]
+
+    def read() -> np.ndarray:
+        image = waiting.pop() if waiting else picture()
+        if image is None:
+            raise SourceError("The webcam has stopped.")
+        if zoom > 1:
+            h, w = image.shape[:2]
+            cw, ch = max(1, round(w / zoom)), max(1, round(h / zoom))
+            x, y = (w - cw) // 2, (h - ch) // 2
+            return image[y:y + ch, x:x + cw]
+        return image
+
+    return _NewestFrame(read, finish=camera.release).start()
 
 
 def _pacer(fps: float) -> Callable[[], None]:

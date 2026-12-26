@@ -4,11 +4,33 @@ import cv2
 import numpy as np
 
 
-def _leads(patch, gray, level, need_pair):
+def _white_limits(small, tops, scale):
+    # Sample the interiors of known white tops. Use a sparse median so
+    # crossing wires and the bright rims don't set the exposure.
+    samples = []
+    for x, y, r in tops:
+        x, y = round(x * scale), round(y * scale)
+        if 0 <= x < small.shape[1] and 0 <= y < small.shape[0]:
+            d = max(1, round(r * scale / 2))
+            step = max(1, d // 4)
+            patch = small[max(0, y-d):y+d:step, max(0, x-d):x+d:step]
+            samples.append(patch.reshape(-1, 3))
+    # A single uncorroborated top can be a circular mark on a label.
+    if len(samples) < 2:
+        return 65, 6
+    blue, green, red = np.median(np.concatenate(samples), axis=0)
+    # Keep shaded print connected. Allow warm reflections from cardboard
+    # on bodies and wires, reducing the allowance under blue lighting.
+    floor = max(32, min(65, round(green / 3)))
+    tint = max(6, round(.15 * red - max(0, blue - red)))
+    return floor, tint
+
+
+def _leads(patch, gray, level, need_pair, tint):
     # Leads can be white on cardboard or blue on a dark circular end.
     blue, _, red = cv2.split(patch)
     ridge = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, np.ones((1, 9), np.uint8))
-    white = (gray > .61 * level) & (blue >= cv2.subtract(red, 8)) & (ridge > .11 * level)
+    white = (gray > .61 * level) & (blue >= cv2.subtract(red, max(8, tint))) & (ridge > .11 * level)
     colored = (blue > .28 * level) & (red < .57 * blue)
     for mask in (white, colored):
         for end in (mask[31:7:-1], mask[128:152]):
@@ -30,7 +52,7 @@ def _leads(patch, gray, level, need_pair):
     return False
 
 
-def _is_body(image, scale, center, width, length, angle, need_pair):
+def _is_body(image, scale, center, width, length, angle, need_pair, tint):
     # Sample original pixels so that narrow leads survive downsampling.
     matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
     matrix[0] *= 48 / width
@@ -56,7 +78,7 @@ def _is_body(image, scale, center, width, length, angle, need_pair):
     marks = ink[48:112, 32:64] > .08 * level
     if marks.mean() >= .05 and np.count_nonzero(marks.sum(axis=1) >= 2) >= 24:
         return True
-    return _leads(patch, gray, level, need_pair)
+    return _leads(patch, gray, level, need_pair, tint)
 
 
 def _contours(mask):
@@ -113,9 +135,10 @@ def find_lying(image, tops):
         if small.shape[0] > small.shape[1]:
             maximum = max(maximum, .36 * small.shape[1])
 
+    floor, tint = _white_limits(small, tops, scale)
     blue, _, red = cv2.split(small)
-    mask = cv2.inRange(small, (65, 65, 65), (255, 255, 255))
-    mask &= cv2.compare(blue, cv2.subtract(red, 6), cv2.CMP_GE)
+    mask = cv2.inRange(small, (floor, floor, floor), (255, 255, 255))
+    mask &= cv2.compare(blue, cv2.subtract(red, tint), cv2.CMP_GE)
     size = 2 * max(1, round(minimum / 6)) + 1
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
@@ -138,7 +161,7 @@ def find_lying(image, tops):
         if any(cv2.pointPolygonTest(box, (float(x), float(y)), True) >= -1.10 * r
                for x, y, r in tops):
             return None
-        if not _is_body(image, scale, center, w, h, angle, len(tops) == 0):
+        if not _is_body(image, scale, center, w, h, angle, len(tops) == 0, tint):
             return None
         x, y = center
         return x / scale, y / scale, h / scale, width / scale, (angle + 90) % 180

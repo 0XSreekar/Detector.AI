@@ -15,7 +15,7 @@ Read this file, `PROJECT.md`, `INTERFACES.md` and your own file in `tasks/`. The
 
 | Agent | Files |
 |---|---|
-| Opus | `*.md` in the root, `tasks/`, `config/`, `samples/`, `.gitignore`, `requirements.txt`, `pytest.ini`, `tests/integration/`, `status/OPUS.md`, and in `src/capqc/`: `__init__.py`, `contracts.py`, `config.py`, `scene.py`, `session.py`, `trained_lids.py`, `close_up.py`, `loose_count.py`, `rating_net.py`, `main.py`, and `scripts/rating_pictures.py`, `scripts/train_rating.py` |
+| Opus | `*.md` in the root, `tasks/`, `config/`, `samples/`, `.gitignore`, `requirements.txt`, `*.bat`, `.gitattributes`, `pytest.ini`, `tests/integration/`, `status/OPUS.md`, and in `src/capqc/`: `__init__.py`, `contracts.py`, `config.py`, `scene.py`, `session.py`, `trained_lids.py`, `close_up.py`, `loose_count.py`, `rating_net.py`, `main.py`, and `scripts/rating_pictures.py`, `scripts/train_rating.py` |
 | Codex | `tests/codex/`, `status/CODEX.md`, and in `src/capqc/`: `capture.py`, `ocr_engine.py`, `rating_parser.py`, `capacitor_reader.py`, `sticker_reader.py`, `circle_lids.py`, `lying.py` |
 | Antigravity | `scripts/` (but `rating_pictures.py` and `train_rating.py` are Opus's), `tests/antigravity/`, `status/ANTIGRAVITY.md`, and in `src/capqc/`: `lid_counter.py`, `slot_grid.py`, `web/` |
 | Sonnet | `tests/verify/`, `status/SONNET.md` |
