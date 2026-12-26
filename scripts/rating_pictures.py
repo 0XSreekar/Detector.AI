@@ -67,7 +67,7 @@ class Pictures:
     """`held_back`: names of labels that are not used, to test on them later."""
 
     def __init__(self, held_back: Tuple[str, ...] = ()) -> None:
-        self.bodies, self.lines, self.real, self.rests = [], [], {}, []
+        self.bodies, self.lines, self.real, self.rests, self.labels = [], [], {}, [], []
         for path in sorted(LABELS.glob("*.jpg")):
             if path.stem in held_back:
                 continue
@@ -78,6 +78,8 @@ class Pictures:
             for digit, (a, b) in zip(path.stem[0] + path.stem[2:4], DIGITS):
                 self.real.setdefault(digit, []).append(cv2.resize(line[:, a:b], (80, 140)))
             self.bodies.append(self._without_rating(gray))
+            self.labels.append((path.stem[:4], cv2.copyMakeBorder(gray, 0, HEIGHT - gray.shape[0], 0, 0,
+                                                                  cv2.BORDER_REPLICATE)))
         self.fonts = {digit: _font_digits(digit) for digit in "0123456789"}
 
     @staticmethod
@@ -139,6 +141,9 @@ class Pictures:
 
     def capacitor(self, rng: np.random.Generator, rating: Optional[str] = None, damage: bool = True):
         """One capacitor with its rating written on it, and the digits that can be read."""
+        if rating is None and rng.random() < 0.15:  # a label as it is, without our writing
+            rating, image = self.labels[rng.integers(len(self.labels))]
+            return image.astype(np.float32), [int(c) for c in rating[0] + rating[2:4]]
         if rating is None:
             last = rng.choice([0, 5]) if rng.random() < 0.6 else rng.integers(10)
             rating = OURS[rng.integers(5)] if rng.random() < 0.5 else f"{rng.integers(10)}.{rng.integers(10)}{last}"
@@ -160,9 +165,10 @@ class Pictures:
              blur: Optional[float] = None, upside_down: bool = False, way: Optional[float] = None):
         """The capacitor as the camera and the cutting give it, and the place of the rating. way: direction of the blur."""
         image = image.copy()
-        size = WIDTH / 825 * rng.uniform(0.93, 1.07)  # the app cuts the body so that it fills the picture
+        # The app cuts the body so that it fills the picture. Seen at an angle, an end or a wire is part of the body too.
+        size, aside = WIDTH / 825 * rng.uniform(0.85, 1.07), 22 if rng.random() < 0.5 else 75
         place = cv2.getRotationMatrix2D((512, 243), rng.normal(0, 1.6) + 180 * upside_down, size)
-        place[:, 2] += [WIDTH / 2 - 512 + rng.uniform(-22, 22), HEIGHT / 2 - 243 + rng.uniform(-75, 75)]
+        place[:, 2] += [WIDTH / 2 - 512 + rng.uniform(-aside, aside), HEIGHT / 2 - 243 + rng.uniform(-75, 75)]
         if rng.random() < 0.5:  # a line of light along the capacitor
             rows = np.arange(HEIGHT, dtype=np.float32)[:, None]
             light = np.exp(-((rows - rng.uniform(60, 440)) / rng.uniform(8, 40)) ** 2) * rng.uniform(10, 120)

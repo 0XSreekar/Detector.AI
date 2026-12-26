@@ -267,6 +267,17 @@ def test_evidence_of_many_pictures():
     assert evidence.answer()[0] is None  # a digit that cannot be read
 
 
+def test_evidence_needs_pictures_that_show_the_whole_rating():
+    """A 2.50 seen one digit too far to the side: "?25" in nearly every picture must not become 2.25."""
+    digits = np.full((3, 11), 0.01)
+    digits[0, 10], digits[0, 2], digits[1, 2], digits[2, 5] = 0.5, 0.4, 0.9, 0.9
+    evidence = Evidence()
+    for _ in range(60):
+        evidence.add(digits)
+    assert evidence.answer()[0] is None
+    assert evidence.answer(confirmed=True)[0] == "2.25"  # only if the text reader has read it too
+
+
 def test_body_is_not_stretched_for_the_network():
     page, above, height = _page(np.full((454, 960, 3), 200, np.uint8))
     assert page.shape == (512, 960) and above == 29 / 512 and height == 454 / 512

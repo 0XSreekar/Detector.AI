@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -21,6 +22,9 @@ _PALE = (0.5, 3.0)
 # Pictures of one capacitor share their blur, so they are not independent proofs. With full weight 3 of 950 capacitors
 # with unseen labels were read wrong, with 0.5 and 0.3 none.
 _WEIGHT = 0.3
+# So many of the single pictures must show the whole rating by themselves. Without it a 2.50 seen one digit too far to the
+# side ("?25" in 32 of 33 pictures) became 2.25 (found by Sonnet). Costs 13 of 600 readings.
+_CLEAN = 0.3
 _LOOKS = ((0, 0, 1.0), (3, 0, 1.02), (-3, 1, 0.98), (0, -2, 1.03), (1, 2, 0.97))  # moved and scaled a little
 
 
@@ -144,10 +148,12 @@ class Evidence:
 
     def __init__(self) -> None:
         self.pictures = 0
+        self._singles: Counter = Counter()
         self._log = np.zeros((3, UNREADABLE + 1))
 
     def add(self, digits: np.ndarray) -> None:
         self._log += np.log(np.clip(digits, 1e-6, 1))
+        self._singles[tuple(digits.argmax(-1))] += 1
         self.pictures += 1
 
     def answer(self, confirmed: bool = False) -> Tuple[Optional[str], float]:
@@ -162,7 +168,8 @@ class Evidence:
         shares = np.exp(log - log.max(-1, keepdims=True))
         shares /= shares.sum(-1, keepdims=True)
         best, sure = shares.argmax(-1), float(shares.max(-1).min())
-        return (None if UNREADABLE in best else f"{best[0]}.{best[1]}{best[2]}"), sure
+        doubtful = not confirmed and self._singles[tuple(best)] < _CLEAN * self.pictures
+        return (None if doubtful or UNREADABLE in best else f"{best[0]}.{best[1]}{best[2]}"), sure
 
 
 def load(cfg: dict) -> Optional[RatingNet]:
