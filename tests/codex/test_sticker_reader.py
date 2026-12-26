@@ -195,7 +195,7 @@ def test_reverse_backup_disagreement_needs_a_complete_rating(cfg, fake, make_lin
     assert (result.status, result.rating_value) == (Status.GREEN, Decimal("2.50"))
 
 
-def test_conflict_requires_double_votes_and_a_clear_reverse_view(cfg, fake, make_line):
+def test_reverse_conflict_lasts_until_reset_unless_seen_only_once(cfg, fake, make_line):
     cfg["sticker"]["give_up_frames"] = 12
     good = [make_line("2.50 MFD"), make_line("QTY: 50")]
     other = [make_line("3.15 MFD"), good[1]]
@@ -207,12 +207,75 @@ def test_conflict_requires_double_votes_and_a_clear_reverse_view(cfg, fake, make
     assert not play(reader, image, 7)
     assert reader.finish().reason == "Two different stickers"
     reader.reset()
-    assert not play(reader, image, 8)  # still two stickers
+    assert not play(reader, image, 5)  # reverse check on picture four, then recheck immediately
     other.clear()
-    assert play(reader, image, 1)[0].status is Status.GREEN
+    (result,) = play(reader, image, 7)
+    assert (result.status, result.reason) == (Status.AMBER, "Two different stickers")
     reader.reset()
     other.append(make_line("3.15 MFD"))
     assert not play(reader, image, 4)
+    other.clear()
+    assert not play(reader, image, 3)
+    assert play(reader, image, 1)[0].status is Status.GREEN
+
+
+@pytest.mark.parametrize("other", [("3.15 MFD", "QTY: 50"), ("2.50 MFD", "QTY: 40"), ("2.00 MFD",)])
+def test_two_conflict_pictures_survive_the_first_box_leaving(cfg, fake, make_line, other):
+    cfg["sticker"]["give_up_frames"] = 15
+    good = [make_line("2.50 MFD"), make_line("QTY: 50")]
+    both = good + [make_line(text) for text in other]
+    image = np.zeros((60, 100, 3), np.uint8)
+    primary = fake(lines=both)
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 1)
+    primary.lines = good
+    assert not play(reader, image, 2)
+    primary.lines = both
+    assert not play(reader, image, 1)
+    primary.lines = good
+    result = finish_after(reader, image, 10)
+    assert (result.status, result.reason) == (Status.AMBER, "Two different stickers")
+    assert result.rating_value is result.quantity is None
+    assert reader.finish() is None
+    reader.reset()
+    (result,) = play(reader, image, 4)
+    assert result.status is Status.GREEN
+
+
+@pytest.mark.parametrize("patient", [True, False])
+def test_one_picture_with_two_ratings_can_recover(cfg, fake, make_line, patient):
+    if not patient:
+        cfg["sticker"].pop("give_up_frames")
+    image = np.zeros((60, 100, 3), np.uint8)
+    primary = fake(lines=[make_line("3.15 MFD"), make_line("2.50 MFD")])
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 1)
+    primary.lines = [make_line("2.50 MFD"), make_line("QTY: 50")]
+    assert not play(reader, image, 7 if patient else 3)
+    assert play(reader, image, 1)[0].status is Status.GREEN
+
+
+def test_two_ratings_without_quantities_even_on_a_short_pass(cfg, fake, make_line):
+    image = np.zeros((60, 100, 3), np.uint8)
+    image[0, 0] = 255
+    primary = fake()
+    primary.read = lambda view: [make_line("2.00 MFD" if view[0, 0, 0] else "2.50 MFD")]
+    reader = StickerReader(cfg, primary)
+    result = finish_after(reader, image, 2)
+    assert (result.status, result.reason) == (Status.AMBER, "Two different stickers")
+
+
+def test_old_votes_cannot_resolve_a_new_conflict(cfg, fake, make_line):
+    image = np.zeros((60, 100, 3), np.uint8)
+    image[0, 0] = 255
+    good = [make_line("2.50 MFD"), make_line("QTY: 50")]
+    other = [make_line("3.15 MFD")]
+    primary = fake(make_line("2.30 MFD"))
+    primary.read = lambda view: good if view[0, 0, 0] else other
+    reader = StickerReader(cfg, primary)
+    assert not play(reader, image, 1)  # second cut disagrees, so eight votes are needed
+    primary.line = good[0]
+    assert not play(reader, image, 8)  # first reverse check finds a second rating
     other.clear()
     assert not play(reader, image, 3)
     assert play(reader, image, 1)[0].status is Status.GREEN

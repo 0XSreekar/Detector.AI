@@ -14,6 +14,7 @@ from capqc.rating_parser import parse_sticker
 
 # RapidOCR turns tall lines itself, so reading upright and upside down covers all four directions.
 UPRIGHT, UPSIDE_DOWN = 0, 2  # quarter turns
+TWO_STICKERS = "Two different stickers"
 IMPORTANT = re.compile(r"MFD|[uµμ]F\b|QTY|\bNO\W?S\b|PCS", re.IGNORECASE)
 
 
@@ -33,6 +34,8 @@ class StickerReader:
         self._seen = 0
         self._last_text = ""
         self._doubt = ""
+        self._conflict_frames = 0
+        self._rechecks = 0
         self._sideways: Optional[bool] = None
         self._empty = 0  # frames in a row without a rating or a quantity
         self._used_backup = False
@@ -44,6 +47,12 @@ class StickerReader:
         if self._result is not None:
             return None
         self._seen += 1
+        if self._conflict_frames >= 2:
+            # No more OCR can change the verdict. Keep the usual reporting deadline.
+            self._outlines = []
+            if self._give_up is None or self._seen >= self._give_up:
+                self._result = self._final()
+            return self._result
         image = frame.image
         # Keep the print direction while it works. Recheck after a miss or a change of box.
         sideways = self._sideways if self._sideways is not None else _sideways(image)
@@ -63,8 +72,8 @@ class StickerReader:
         return self._result
 
     def finish(self) -> Optional[LabelRead]:
-        """The box is leaving. Never issue a second verdict or judge a glimpse."""
-        if self._result is not None or self._seen < self._cfg["frames"]:
+        """Ignore a glimpse unless two pictures already confirmed different stickers."""
+        if self._result is not None or (self._seen < self._cfg["frames"] and self._conflict_frames < 2):
             return None
         self._result = self._final()
         return self._result
@@ -76,6 +85,7 @@ class StickerReader:
     def _read(self, image: np.ndarray) -> ParsedSticker:
         """The rating and the quantity must come from one direction. Text read upside down can look like a rating."""
         best, self._outlines = ParsedSticker(), []
+        picture = []
         for turns in list(self._turns):
             turned = _turn(image, turns)
             # The last successful direction is first. A miss spends no vote and
@@ -89,8 +99,13 @@ class StickerReader:
             lines = [sure for line in self._primary.read(turned) if (sure := self._sure(line, turned))]
             read = parse_sticker(lines)
             parsed = [parse_sticker([line]) for line in lines]
+            # Combine directions only to veto a picture, never to assemble a vote.
+            picture.extend(parsed)
+            if _two_stickers(picture):
+                self._note_conflict()
+                return ParsedSticker(raw_text=read.raw_text)
             if self._give_up is not None and _conflict(parsed):
-                self._doubt = "Two different stickers"
+                self._doubt = TWO_STICKERS
                 return ParsedSticker(raw_text=read.raw_text)
             fields = [line for line, part in zip(lines, parsed) if _found(part)]
             if _found(read) > _found(best) or not best.raw_text:
@@ -103,7 +118,7 @@ class StickerReader:
                         self._doubt = self._doubt or "Rating not clear"
                         return ParsedSticker(raw_text=read.raw_text)
                     # Keep searching the whole view on duplicated or combined fields.
-                    if len(fields) == 2 and all(_found(part) <= 1 for part in parsed):
+                    if not self._conflict_frames and len(fields) == 2 and all(_found(part) <= 1 for part in parsed):
                         self._track = _Track(turned, fields, self._seen)
                 break
         return best
@@ -169,14 +184,27 @@ class StickerReader:
             self._doubt = self._doubt or "Frames disagree"
         return TextLine(second.text, second.confidence, line.polygon) if same or not _found(read) else None
 
-    def _other_sticker(self, image: np.ndarray, pair: tuple) -> bool:
+    def _note_conflict(self) -> None:
+        # One picture may be a misread. A second, even after a gap, rules out GREEN until reset.
+        self._conflict_frames += 1
+        self._doubt = TWO_STICKERS
+        self._track = None
+        if self._give_up is None:
+            # Give a single misread a fresh short window, even on the deciding picture.
+            self._reads.clear()
+            self._empty = 0
+
+    def _other_sticker(self, image: np.ndarray, last: ParsedSticker) -> bool:
         """Looks once in the direction that was not needed so far for another rating or quantity."""
         turned = _turn(image, self._turns[-1])
         reads = [parse_sticker([sure]) for line in self._primary.read(turned) if (sure := self._sure(line, turned))]
+        if _two_stickers([last, *reads]):
+            self._note_conflict()
+            return True
         # Our own sticker read upside down can look like "2.0", so only a full rating counts.
         ratings = {r.rating_value for r in reads if r.rating_value is not None and _two_decimals(r.rating_value)}
         quantities = {r.quantity for r in reads if r.quantity is not None}
-        return bool(ratings - {pair[0]} or quantities - {pair[1]})
+        return bool(ratings - {last.rating_value} or quantities - {last.quantity})
 
     def _decide(self, last: ParsedSticker, image: np.ndarray) -> Optional[LabelRead]:
         patient = self._give_up is not None
@@ -188,20 +216,29 @@ class StickerReader:
             self._doubt = self._doubt or "Frames disagree"
         pair, votes = counts.most_common(1)[0] if counts else (None, 0)
         needed = self._cfg["agree"] * (2 if patient and self._doubt else 1)
-        clear = (last.rating_value, last.quantity) == pair and 5 * votes >= 4 * len(full)
-        if votes >= needed and (not patient or clear):
+        complete = _found(last) == 2 and _two_decimals(last.rating_value)
+        clear = complete and (last.rating_value, last.quantity) == pair and 5 * votes >= 4 * len(full)
+        ready = votes >= needed and (not patient or clear)
+        # While a conflict is open, check the reverse even before the vote threshold.
+        # A forward conflict returned an empty read, so it cannot count twice.
+        if (ready and complete) or (self._conflict_frames == 1 and _found(last) == 2):
+            if self._other_sticker(image, last):
+                self._doubt = TWO_STICKERS
+                ready = clear = False
+        if self._conflict_frames:
+            self._rechecks = self._rechecks + 1 if clear else 0
+            ready = ready and self._conflict_frames == 1 and self._rechecks >= self._cfg["agree"]
+        if ready:
             agreed = [r for r in eligible if (r.rating_value, r.quantity) == pair]
             sure, text = min(r.confidence for r in agreed), agreed[-1].raw_text
             if not _two_decimals(pair[0]):
                 return LabelRead(Status.AMBER, True, None, None, text, 0.0, "Rating not clear", self._used_backup)
-            if self._other_sticker(image, pair):
-                self._doubt = "Two different stickers"
-            elif not patient or not self._doubt or votes >= 2 * self._cfg["agree"]:
-                # The reverse view can itself uncover a disagreement with the backup.
+            # The reverse view can itself uncover a disagreement with the backup.
+            if not patient or not self._doubt or votes >= 2 * self._cfg["agree"]:
                 return LabelRead(Status.GREEN, True, *pair, text, sure, "Sticker read", self._used_backup)
         if patient:
             return self._final() if self._seen >= self._give_up else None
-        if self._doubt == "Two different stickers":
+        if self._conflict_frames != 1 and self._doubt == TWO_STICKERS:
             return self._final()
         if len(self._reads) < self._cfg["frames"] and self._empty < self._cfg["no_sticker_frames"]:
             return None
@@ -291,6 +328,17 @@ def _match(gray: np.ndarray, patch: np.ndarray) -> tuple:
 
 def _ink(gray: np.ndarray) -> np.ndarray:
     return cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((9, 9), np.uint8))
+
+
+def _two_stickers(reads: List[ParsedSticker]) -> bool:
+    """Two different full ratings suffice. Otherwise require both fields twice in this picture."""
+    ratings = [r.rating_value for r in reads if r.rating_value is not None]
+    if len(ratings) < 2:
+        return False
+    if len({rating for rating in ratings if _two_decimals(rating)}) > 1:
+        return True
+    quantities = [r.quantity for r in reads if r.quantity is not None]
+    return len(quantities) >= 2 and (len(set(ratings)) > 1 or len(set(quantities)) > 1)
 
 
 def _conflict(reads: List[ParsedSticker]) -> bool:

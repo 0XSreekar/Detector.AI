@@ -79,7 +79,8 @@ Moving capacitors through the real reader, random direction, light and noise. Th
 
 - The rest is Amber, never a wrong rating. Of 300 moving capacitors with a rating that is not ours, none was taken for one of ours (162 Red, 138 Amber).
 - The network that is in the app was trained with all 14 labels. In the same test it read 293 of 360, also with 0 wrong, and took none of 300 other ratings for ours. That is not a fair test of reading, but a fair search for wrong ones.
-- **Sonnet found a wrong Green in the version before:** a 2.50 whose print lay further to the side than in any training picture was read as 2.25. The networks were trained again with wider positions, and without the text reader at least 30% of the single pictures must now show the whole rating. All 11 of its moving tests pass.
+- **Sonnet found a wrong Green in the version before:** a 2.50 whose print lay further to the side than in any training picture was read as 2.25. The networks were trained again with wider positions, and without the text reader at least 30% of the single pictures must now show the whole rating. All 11 of its moving tests pass. In its second attack it found no wrong Green on an undamaged moving capacitor (120 of 120 right in all blur directions).
+- Sonnet also found that two boxes with different stickers right behind each other could turn Green. Fixed by Codex: such a pair is always Amber.
 - 6 pixels of blur are about 0.6 mm of movement during one exposure at 30 cm distance: 6 cm/s at 1/100 s, 30 cm/s at 1/500 s.
 - **99.9% cannot be claimed.** 0 wrong in 1,320 simulated ones means a true share below about 0.25% in this simulation, and Sonnet has shown once that a simulation can miss a case. To show 99.9%, about 3,000 real readings without a mistake are needed.
 - The test model without 7 of the labels and all test scripts are in `qc-train-data/night_26dec`.
@@ -104,13 +105,14 @@ Counting, the one real full box with new wires drawn in eight colours, 14 boxes 
 8. A digit whose middle bar is washed out: 2.80 or 2.08 can look like 2.00, also to a person.
 
 ## Tests run and their results
-26 Dec 2026, 07:00, everything joined, the networks of that night installed:
+26 Dec 2026, 07:35, everything joined, the networks of that night installed:
 
 | Tests | Result |
 |---|---|
 | `tests/integration` and `tests/antigravity` | 279 passed |
 | `tests/codex -m "not phone"` | 286 passed, 1 phone test not run |
-| `tests/verify` | see `status/SONNET.md` |
+| `tests/codex/test_sticker_reader.py` after the last change | 61 passed |
+| `tests/verify` (Sonnet) | 9 failed, all known: washed digit (2), one light bar in a sticker digit (1), hidden outer row with loose lids (1), plain disc with wires in a hole (5) |
 
 ## Trained model against the OpenCV counter
 Edited copies of the two training photos, so these numbers are better than real life will be.
