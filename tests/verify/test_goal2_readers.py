@@ -1,4 +1,4 @@
-"""Sonnet's false-GREEN checks of the readers: real models on damaged sample photos."""
+"""False-GREEN checks of the readers: real models on damaged sample photos."""
 from __future__ import annotations
 
 import sys

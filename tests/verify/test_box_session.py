@@ -1,4 +1,4 @@
-"""Sonnet: one box's count must never pass the next box."""
+"""One box's count must never pass the next box."""
 import sys
 from pathlib import Path
 

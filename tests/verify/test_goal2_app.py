@@ -1,4 +1,4 @@
-"""Sonnet's checks of orders of events in the joined app. Fake readers, drawn boxes."""
+"""Checks of orders of events in the joined app. Fake readers, drawn boxes."""
 from __future__ import annotations
 
 import sys

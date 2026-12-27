@@ -1,4 +1,4 @@
-"""Sonnet: two closed boxes, one right behind the other, with different stickers in view."""
+"""Two closed boxes, one right behind the other, with different stickers in view."""
 import cv2
 import numpy as np
 import pytest

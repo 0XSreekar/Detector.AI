@@ -1,4 +1,4 @@
-"""Frozen shared types. Only the Opus chancellor changes this file."""
+"""Frozen shared types."""
 from __future__ import annotations
 
 import threading

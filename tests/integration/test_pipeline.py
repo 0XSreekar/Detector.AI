@@ -1,4 +1,4 @@
-"""The joined app with fake readers: every case of the table in TESTING.md."""
+"""The joined app with fake readers: every case of the decision table."""
 import cv2
 import pytest
 from helpers import NO_STICKER, cap, count, full, label

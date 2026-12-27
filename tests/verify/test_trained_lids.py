@@ -1,4 +1,4 @@
-"""Sonnet's checks of the trained lid counter. The pictures are edited copies of photos the model was trained on."""
+"""Checks of the trained lid counter. The pictures are edited copies of photos the model was trained on."""
 from __future__ import annotations
 
 import sys

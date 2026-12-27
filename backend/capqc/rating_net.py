@@ -23,7 +23,7 @@ _PALE = (0.5, 3.0)
 # with unseen labels were read wrong, with 0.5 and 0.3 none.
 _WEIGHT = 0.3
 # So many of the single pictures must show the whole rating by themselves. Without it a 2.50 seen one digit too far to the
-# side ("?25" in 32 of 33 pictures) became 2.25 (found by Sonnet). Costs 13 of 600 readings.
+# side ("?25" in 32 of 33 pictures) became 2.25. Costs 13 of 600 readings.
 _CLEAN = 0.3
 _LOOKS = ((0, 0, 1.0), (3, 0, 1.02), (-3, 1, 0.98), (0, -2, 1.03), (1, 2, 0.97))  # moved and scaled a little
 

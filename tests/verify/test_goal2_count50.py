@@ -1,4 +1,4 @@
-"""Sonnet's checks of the 50 count and output safety. Fake detector, drawn boxes, no model."""
+"""Checks of the 50 count and output safety. Fake detector, drawn boxes, no model."""
 from __future__ import annotations
 
 import sys

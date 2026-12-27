@@ -1,4 +1,4 @@
-"""Sonnet: a moving, blurred capacitor must be GREEN only with the rating that is on it, never with a digit hidden.
+"""A moving, blurred capacitor must be GREEN only with the rating that is on it, never with a digit hidden.
 
 The labels are the ones models/rating_heldback.pt never saw. rating.pt is the file the app uses."""
 import sys

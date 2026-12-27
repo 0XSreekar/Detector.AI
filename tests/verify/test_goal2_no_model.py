@@ -1,4 +1,4 @@
-"""Sonnet's checks of counting without a model, the alarm and the scene. Holes and caps are painted on the real photos."""
+"""Checks of counting without a model, the alarm and the scene. Holes and caps are painted on the real photos."""
 from __future__ import annotations
 
 import sys

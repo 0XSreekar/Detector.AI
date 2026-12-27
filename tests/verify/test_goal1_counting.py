@@ -1,4 +1,4 @@
-"""Sonnet's checks of the Goal 1 counting code. Fake detector and tiny drawn videos, no model."""
+"""Checks of the Goal 1 counting code. Fake detector and tiny drawn videos, no model."""
 from __future__ import annotations
 
 import sys
