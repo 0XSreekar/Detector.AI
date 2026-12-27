@@ -142,8 +142,8 @@ def test_web_video_resends_unchanged_still_frame() -> None:
 
 
 def test_web_layout_fills_height_and_sticker_two_lines() -> None:
-    html_path = Path(__file__).resolve().parents[2] / "src" / "capqc" / "web" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    frontend = Path(__file__).resolve().parents[2] / "frontend"
+    html = "".join((frontend / name).read_text(encoding="utf-8") for name in ("index.html", "style.css", "app.js"))
 
     # Video panel stretches to match the results column height instead of leaving an empty gap.
     assert "align-items: stretch" in html
@@ -156,8 +156,8 @@ def test_web_layout_fills_height_and_sticker_two_lines() -> None:
 
 
 def test_web_index_offline_and_safety_rules() -> None:
-    html_path = Path(__file__).resolve().parents[2] / "src" / "capqc" / "web" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    frontend = Path(__file__).resolve().parents[2] / "frontend"
+    html = "".join((frontend / name).read_text(encoding="utf-8") for name in ("index.html", "style.css", "app.js"))
 
     # No external links or CDNs.
     assert not re.search(r"https?://", html)
@@ -174,8 +174,8 @@ def test_web_index_offline_and_safety_rules() -> None:
 
 
 def test_web_camera_detect_button() -> None:
-    html_path = Path(__file__).resolve().parents[2] / "src" / "capqc" / "web" / "index.html"
-    html = html_path.read_text(encoding="utf-8")
+    frontend = Path(__file__).resolve().parents[2] / "frontend"
+    html = "".join((frontend / name).read_text(encoding="utf-8") for name in ("index.html", "style.css", "app.js"))
 
     # Button sits outside the Adjust/checking rows so it stays visible in both modes.
     assert 'id="cameraDetectBtn"' in html

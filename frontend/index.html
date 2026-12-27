@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Capacitor QC</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">Capacitor QC</div>
+      <div class="topbar-meta">
+        <span class="pill" id="scenePill">Scene: EMPTY</span>
+        <span class="pill" id="runPill">Run: —</span>
+        <span class="pill" id="fpsPill">0.0 FPS</span>
+      </div>
+    </header>
+
+    <div class="alert-bar" id="alertBar" role="alert"></div>
+
+    <main class="main-grid">
+      <section class="panel video-panel">
+        <div class="section-title">Live Camera</div>
+        <div class="video-wrap">
+          <img id="videoFeed" src="/video" alt="Live camera feed">
+          <div class="video-note" id="videoNote">Video not available — retrying</div>
+        </div>
+        <div class="camera-control" id="cameraControl" hidden>
+          <div class="camera-hint" id="cameraHint" hidden>Adjust the camera: the whole box must be in view.</div>
+          <div class="camera-row" id="cameraCheckingRow" hidden>
+            <button type="button" class="btn btn-quiet" id="cameraAdjustBtn">Adjust camera</button>
+            <span class="camera-zoom-text" id="cameraZoomReadout">1.0x</span>
+          </div>
+          <div class="camera-row" id="cameraAdjustRow" hidden>
+            <div class="camera-zoom-group">
+              <button type="button" class="btn btn-step" id="cameraZoomOutBtn" aria-label="Zoom out">&minus;</button>
+              <span class="camera-zoom-value" id="cameraZoomValue" aria-live="polite">1.0x</span>
+              <button type="button" class="btn btn-step" id="cameraZoomInBtn" aria-label="Zoom in">+</button>
+              <button type="button" class="btn btn-quiet btn-reset" id="cameraZoomResetBtn">1x</button>
+            </div>
+            <button type="button" class="btn btn-main" id="cameraStartBtn">Start checking</button>
+          </div>
+          <div class="camera-row" id="cameraDetectRow">
+            <button type="button" class="btn btn-quiet" id="cameraDetectBtn">Stop detecting</button>
+            <span class="camera-zoom-text" id="cameraDetectText" hidden>Detection is off</span>
+          </div>
+          <div class="camera-error" id="cameraError" aria-live="polite" hidden></div>
+        </div>
+      </section>
+
+      <section class="right-col">
+        <div class="result-banner status-NEUTRAL" id="resultBanner" role="status" aria-live="polite">
+          <div class="result-symbol" id="resultSymbol">—</div>
+          <div class="result-word" id="resultWord">STARTING</div>
+          <div class="result-reason" id="resultReason">Waiting for state</div>
+        </div>
+
+        <div class="checks-row">
+          <div class="tile" id="capTile">
+            <div class="tile-label">Capacitor</div>
+            <div class="tile-value" id="capValue">—</div>
+            <div class="tile-sub" id="capSub">0 read</div>
+          </div>
+          <div class="tile" id="countTile">
+            <div class="tile-label">Count</div>
+            <div class="tile-value" id="countValue">—</div>
+            <div class="tile-sub" id="countSub">Waiting</div>
+          </div>
+          <div class="tile" id="stickerTile">
+            <div class="tile-label">Sticker</div>
+            <div class="tile-value" id="stickerValue">—</div>
+            <div class="tile-sub" id="stickerSub">Waiting</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="section-title">Last Capacitor</div>
+          <div class="cap-details">
+            <div>
+              <div class="kv-label">Brand</div>
+              <div class="kv-value" id="capBrand">—</div>
+            </div>
+            <div>
+              <div class="kv-label">Rating</div>
+              <div class="kv-value" id="capRating">—</div>
+            </div>
+            <div>
+              <div class="kv-label">Voltage</div>
+              <div class="kv-value" id="capVoltage">—</div>
+            </div>
+            <div>
+              <div class="kv-label">Tolerance</div>
+              <div class="kv-value" id="capTolerance">—</div>
+            </div>
+            <div>
+              <div class="kv-label">Date</div>
+              <div class="kv-value" id="capDate">—</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <section class="panel">
+      <div class="section-title">Finished Boxes (Newest First)</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Box</th>
+              <th>Result</th>
+              <th>Rating</th>
+              <th>Count</th>
+              <th>Sticker</th>
+              <th>Reason</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="logBody">
+            <tr><td colspan="7" class="empty-row">No finished boxes yet</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

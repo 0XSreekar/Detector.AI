@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "src")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "backend")]
 
 import split_dataset  # noqa: E402
 from capqc.config import load_config  # noqa: E402

@@ -53,7 +53,7 @@ The real sticker says `2.50 MFD` and `QTY: 50 No's`.
 | Light | Strong and soft, one lamp on each side |
 | Belt | Dark and matt, slow. The dark blue cloth in the photos is good |
 
-In both positions a 52 mm capacitor should be about 490 pixels long. This is calculated. **The phone test in `START.md` step 3 decides, and it has not been done yet.** Use one position for everything.
+In both positions a 52 mm capacitor should be about 490 pixels long. This is calculated. **The phone test in `getting-started.md` decides, and it has not been done yet.** Use one position for everything.
 
 **Blur:** in our test the rating stayed readable up to about 4 pixels of blur. At 0.2 m/s that needs about 1/500 s exposure. scrcpy has no shutter setting, so use strong light and a slow belt.
 
@@ -66,7 +66,7 @@ S25 FE -> scrcpy -> capture.py      newest frame only, never a backlog
                       open box   -> lid_counter.py      -> CountResult
                       closed box -> sticker_reader.py   -> LabelRead
                  -> session.py      joins the three results, decides the verdict
-                 -> web/            live video, tick or cross, reason, log
+                 -> frontend/          live video, tick or cross, reason, log
 ```
 
 All capacitors read since the last finished box belong to the next box. A different type in that run makes it Red: "Wrong type".
@@ -78,7 +78,7 @@ All capacitors read since the last finished box belong to the next box. A differ
 | Job | For Saturday | Later |
 |---|---|---|
 | Find a capacitor | OpenCV, white body on a dark belt | YOLO26n-OBB |
-| Read the rating | PP-OCRv6 through RapidOCR, fixed-spot method in `tasks/CODEX.md` | Same |
+| Read the rating | PP-OCRv6 through RapidOCR, fixed-spot method | Same |
 | Backup reader | SVTRv2 through OpenOCR, ready-made weights | Trained on our faded prints |
 | Find lids and empty slots | YOLO26s trained on drawn boxes and edited copies of our 2 open-box photos | OpenCV, round white tops in the 10 x 5 pattern, used when `models/lids.pt` is missing |
 | Decide the count | Match lids to the 10 x 5 slots | Same |

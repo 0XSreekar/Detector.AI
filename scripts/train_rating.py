@@ -16,7 +16,7 @@ import torch
 from torch.nn import functional
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"), str(Path(__file__).resolve().parent)]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "backend"), str(Path(__file__).resolve().parent)]
 from capqc.rating_net import SMALL, networks, normal  # noqa: E402
 from rating_pictures import CUT, HEIGHT, WIDTH, Pictures  # noqa: E402
 

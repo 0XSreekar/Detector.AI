@@ -1,6 +1,7 @@
 data/
-models/
+release/
 runs/
+videos/*.mp4
 *.mp4
 *.pt
 *.onnx

@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "scripts")]
 
 from capqc import rating_net  # noqa: E402
 from capqc.capacitor_reader import CapacitorReader  # noqa: E402

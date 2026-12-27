@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "backend"))
 
 from capqc.capacitor_reader import CapacitorReader  # noqa: E402
 from capqc.config import load_config  # noqa: E402

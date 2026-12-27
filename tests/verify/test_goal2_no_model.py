@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests" / "integration")]
+sys.path[:0] = [str(ROOT / "backend"), str(ROOT / "tests" / "integration")]
 
 from helpers import cap, count as counted  # noqa: E402
 from test_circle_lids import FIVE, FLOOR, FULL, count, seen  # noqa: E402

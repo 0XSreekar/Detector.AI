@@ -1,6 +1,6 @@
 @echo off
 title Capacitor QC - install
-cd /d "%~dp0"
+cd /d "%~dp0.."
 py -3.12 -c "" >nul 2>nul
 if errorlevel 1 (
   echo Python 3.12 is missing. Windows installs it now.
@@ -17,12 +17,12 @@ echo Installing the programs. This downloads several hundred MB.
 venv\Scripts\python -m pip install -r requirements.txt
 if errorlevel 1 goto bad
 echo Loading the reading models once.
-set PYTHONPATH=src
+set PYTHONPATH=backend
 set PYTHONUTF8=1
 venv\Scripts\python -c "from capqc.ocr_engine import BackupReader, PrimaryReader; import numpy as np; x = np.full((48, 320, 3), 255, np.uint8); PrimaryReader().read_line(x); BackupReader().read_line(x)"
 if errorlevel 1 goto bad
 echo.
-echo READY. Double-click START.bat
+echo READY. Double-click START.bat in the windows folder
 pause
 exit /b 0
 :bad

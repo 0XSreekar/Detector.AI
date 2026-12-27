@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "src")]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "backend")]
 
 import demo_count  # noqa: E402
 import extract_frames  # noqa: E402

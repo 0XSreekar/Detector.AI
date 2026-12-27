@@ -3,17 +3,17 @@ from __future__ import annotations
 
 import asyncio
 import time
-from pathlib import Path
 from typing import AsyncIterator
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 
+from capqc.config import ROOT
 from capqc.contracts import AppState
 
-_INDEX_PATH = Path(__file__).resolve().parent / "index.html"
+_FRONTEND = ROOT / "frontend"
 _NO_CACHE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
     "Pragma": "no-cache",
@@ -55,11 +55,19 @@ def _mjpeg_chunk(jpeg: bytes) -> bytes:
 def create_app(state: AppState) -> FastAPI:
     """Create the FastAPI web app reading from a shared AppState."""
     app = FastAPI(title="Capacitor QC", docs_url=None, redoc_url=None, openapi_url=None)
-    html_text = _INDEX_PATH.read_text(encoding="utf-8")
+    html_text = (_FRONTEND / "index.html").read_text(encoding="utf-8")
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> HTMLResponse:
         return HTMLResponse(content=html_text, headers=_NO_CACHE_HEADERS)
+
+    @app.get("/style.css")
+    async def style() -> FileResponse:
+        return FileResponse(_FRONTEND / "style.css", headers=_NO_CACHE_HEADERS)
+
+    @app.get("/app.js")
+    async def script() -> FileResponse:
+        return FileResponse(_FRONTEND / "app.js", media_type="text/javascript", headers=_NO_CACHE_HEADERS)
 
     @app.get("/state")
     async def get_state() -> JSONResponse:

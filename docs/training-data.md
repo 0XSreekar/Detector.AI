@@ -1,6 +1,6 @@
 # What BOSS records
 
-**First choose the camera position (`START.md`, step 3).** Record everything from that position and with the same command as live use, so training and live pictures match.
+**First choose the camera position (`getting-started.md`).** Record everything from that position and with the same command as live use, so training and live pictures match.
 
 If you use position B, change `--camera-zoom=3` to `--camera-zoom=1` in every command.
 

@@ -17,7 +17,10 @@ from capqc.contracts import SourceError, VideoSource
 
 SAMPLES = Path(__file__).resolve().parents[2] / "samples"
 
-FAKE_ADB = """#!{python}
+# Through /bin/sh, because a "#!" line cannot hold a Python path with a space.
+FAKE_ADB = """#!/bin/sh
+'''exec' "{python}" "$0" "$@"
+' '''
 import os, socket, sys, time
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log:
@@ -36,7 +39,9 @@ elif "shell" in args:
     stream.sendall(open(video, "rb").read())
     time.sleep(float(os.environ.get("FAKE_HOLD", "0")))
 """
-FAKE_SCRCPY = """#!{python}
+FAKE_SCRCPY = """#!/bin/sh
+'''exec' "{python}" "$0" "$@"
+' '''
 import sys
 print("scrcpy 9.8.7 <https://github.com/Genymobile/scrcpy>" if "--version" in sys.argv else "    - 320x240\\n    - 640x480")
 """
