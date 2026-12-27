@@ -1,5 +1,7 @@
 # Capacitor QC
 
+![Capacitor QC](docs/images/hero.jpg)
+
 One phone camera above a belt checks every box of capacitors, live: it **reads** each capacitor, **counts** the 50 in the open box, **reads the sticker** on the closed box, and shows Green, Red or Amber.
 
 ![The operator's screen: 5 of 50 capacitors in the box, so the result is Red](docs/images/screen.jpg)

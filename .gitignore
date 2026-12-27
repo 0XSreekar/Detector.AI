@@ -1,7 +1,8 @@
 data/
 release/
 runs/
-videos/*.mp4
+videos/*
+!videos/README.md
 *.mp4
 *.pt
 *.onnx
