@@ -71,7 +71,7 @@ def draw(image: np.ndarray, overlays: Iterable[Overlay], width: int) -> np.ndarr
 
 def add_inset(picture: np.ndarray, inset: np.ndarray, caption: str) -> None:
     """The zoomed print in the top right corner, with what was read under it."""
-    side = picture.shape[0] // 2
+    side = min(picture.shape[:2]) // 2  # an upright picture is narrower than half its height
     left = picture.shape[1] - side
     picture[:side, left:] = cv2.resize(inset, (side, side), interpolation=cv2.INTER_AREA)
     bar = side // 6

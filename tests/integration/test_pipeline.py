@@ -1,12 +1,13 @@
 """The joined app with fake readers: every case of the decision table."""
 import cv2
+import numpy as np
 import pytest
 from helpers import NO_STICKER, cap, count, full, label
 from test_scene import BROWN, WHITE, belt, box
 
 from capqc.config import load_config
 from capqc.contracts import AppState, Frame, Status
-from capqc.main import Pipeline
+from capqc.main import Pipeline, add_inset
 
 G, R, A = Status.GREEN, Status.RED, Status.AMBER
 
@@ -200,3 +201,9 @@ def test_sticker_is_judged_when_the_box_moves_on_before_it_was_read():
     line.sticker.last = label(None, None, status=Status.RED, reason="Unreadable sticker")
     state = line.box([cap()] * 2, count(), None)
     assert state["verdict"]["status"] == "RED" and "sticker" in " ".join(state["verdict"]["reasons"]).lower()
+
+
+def test_the_close_up_fits_a_picture_that_is_taller_than_wide():
+    picture = np.zeros((400, 100, 3), np.uint8)
+    add_inset(picture, np.full((50, 50, 3), 200, np.uint8), "2.50")
+    assert picture[10, 60, 0] == 200
