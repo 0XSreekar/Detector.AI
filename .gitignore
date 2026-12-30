@@ -1,12 +1,11 @@
-data/
 release/
 runs/
-videos/
 *.md
-*.mp4
-*.pt
 *.onnx
 __pycache__/
 .venv/
 .DS_Store
 .pytest_cache/
+*.log
+node_modules/
+data/training_tools/first_counter_experiment/

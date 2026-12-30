@@ -1,0 +1,6 @@
+path: "./night"
+train: setA/images/train
+val: setA/images/val
+names:
+  0: lid
+  1: empty_slot

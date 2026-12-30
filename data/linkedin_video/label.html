@@ -1,0 +1,14 @@
+<!doctype html><link rel="icon" href="data:,"><style>@font-face{font-family:OS;font-weight:400;src:url(a/os400.woff2)}@font-face{font-family:OS;font-weight:500;src:url(a/os500.woff2)}@font-face{font-family:OS;font-weight:600;src:url(a/os600.woff2)}@font-face{font-family:OS;font-weight:700;src:url(a/os700.woff2)}</style><canvas id="c" width="4000" height="2774"></canvas><script type="module">
+// The label of the 3D model: the maker's emblem from the photo, the text set again in the same places
+await Promise.all([400,500,600,700].map(w=>document.fonts.load(w+' 40px OS')));const im=new Image();im.src='a/hi_photo.png';await im.decode();
+const c=document.getElementById('c'),g=c.getContext('2d'),K=4000/2400;
+window.label=r=>{g.setTransform(1,0,0,1,0,0);g.fillStyle='#000';g.fillRect(0,0,4000,2774);g.save();g.beginPath();g.rect(300*K,400*K,222*K,310*K);g.clip();g.drawImage(im,0,0);g.restore();g.setTransform(K,0,0,K,0,0);g.fillStyle=g.strokeStyle='#fff';
+ const fit=(s,font,[x0,y0,x1,y1])=>{g.save();g.font=font;const m=g.measureText(s),w=m.actualBoundingBoxLeft+m.actualBoundingBoxRight,h=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;g.translate(x0,y0);g.scale((x1-x0)/w,(y1-y0)/h);g.fillText(s,m.actualBoundingBoxLeft,m.actualBoundingBoxAscent);g.restore()};
+ fit('AMCAP','900 200px "Arial Black"',[529,425,1200,560]);g.fillRect(526,574,674,13);fit('CAPACITORS','500 200px Arial',[527,603,1198,698]);
+ fit(r+' MFD','700 200px OS',[1276,438,1697,544]);fit('+/- 5%','600 200px OS',[1360,590,1635,668]);fit('440','500 200px OS',[1768,440,1911,534]);fit('VAC','400 200px Arial',[1762,580,1915,642]);
+ fit('IS: 2993','400 200px OS',[340,781,676,864]);fit('B','500 200px OS',[884,785,942,866]);fit('S0','400 200px OS',[1072,783,1195,869]);fit('SH-MPP','500 200px OS',[1309,786,1632,867]);
+ fit('-25/85/21','400 200px OS',[333,909,788,1015]);fit('50 Hz','400 200px OS',[922,919,1138,998]);fit('01.2027','400 200px OS',[1296,919,1637,1008]);fit('IS:2993 P1:2024','400 200px OS',[1683,713,2202,783]);
+ fit('AMIT CAPACITORS LIMITED.HYD','400 200px Arial',[327,1066,1606,1152]);fit('CM/L :6300102616','400 200px Arial',[1648,1066,2196,1152]);
+ g.lineCap='butt';const ce=x=>{g.lineWidth=27;g.beginPath();g.arc(x+76,542,63,-Math.PI/2,Math.PI/2,true);g.stroke()};ce(1973);ce(2086);g.fillRect(2100,529,52,26);
+ g.lineWidth=22;g.beginPath();g.roundRect(1842,810,243,225,30);g.stroke();g.lineWidth=19;g.lineJoin='miter';const p=a=>{g.beginPath();a.forEach((q,i)=>i?g.lineTo(...q):g.moveTo(...q));g.stroke()};p([[1905,842],[1905,968]]);p([[1870,952],[1870,992],[1994,992],[1994,920],[1936,920],[1936,847],[2056,847],[2056,884]]);p([[2032,868],[2032,1002]])};
+window.ready=1</script>

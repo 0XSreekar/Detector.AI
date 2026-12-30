@@ -1,0 +1,1 @@
+import {open} from './serve.mjs';const p=await open('film.html');for(const t of process.argv.slice(2)){await p.evaluate(t=>frame(+t),t);await p.screenshot({path:`s_${t}.jpg`,type:'jpeg',quality:88})}process.exit(0)

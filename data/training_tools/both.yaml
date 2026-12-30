@@ -1,0 +1,6 @@
+path: "./train"
+train: [drawn/images/train, both/images/train]
+val: [drawn/images/val, both/images/val]
+names:
+  0: lid
+  1: empty_slot

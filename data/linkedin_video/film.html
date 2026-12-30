@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><style>
+@font-face{font-family:BM;font-weight:500;src:url(a/bm500normal.woff2)}@font-face{font-family:BM;font-weight:500;font-style:italic;src:url(a/bm500italic.woff2)}
+@font-face{font-family:B;font-weight:500;src:url(a/b500.woff2)}
+*{margin:0;box-sizing:border-box}body{width:1920px;height:1080px;overflow:hidden;background:#000;color:#f4f0e8;font-family:B;font-weight:500}
+canvas,#shade{position:absolute;left:0;top:0;width:1920px;height:1080px}#shade{background:linear-gradient(0deg,rgba(2,3,4,.94) 0,rgba(2,3,4,.72) 24%,rgba(2,3,4,0) 56%);opacity:0;transform-origin:50% 100%}#side{position:absolute;inset:0;background:linear-gradient(270deg,rgba(2,3,4,.96) 0,rgba(2,3,4,.93) 34%,rgba(2,3,4,0) 62%);opacity:0}
+.ln{position:absolute;overflow:hidden;white-space:pre;line-height:1.02;visibility:hidden}.ln i{display:inline-block;font-style:inherit;white-space:pre}
+.bm{font-family:BM;padding:.08em .10em .12em .05em}.it{font-style:italic;font-size:112px;left:112px;bottom:92px}
+.wd{font-size:310px;left:92px;bottom:18px;letter-spacing:-.012em}.cp{font-size:42px;left:120px;bottom:392px;padding:4px 6px 10px 0;color:#e9e4da}
+.nm{position:absolute;right:104px;bottom:26px;font-family:BM;font-size:400px;line-height:.9;letter-spacing:-.02em;visibility:hidden}
+.rt{font-family:BM;font-size:138px;right:104px}.f{position:absolute;font-family:BM;font-size:66px;line-height:1;transform:translate(-50%,0);visibility:hidden;white-space:nowrap}
+.big{font-family:BM;font-size:190px;left:1190px;line-height:.95}.sm{font-size:44px;color:#e9e4da;padding-bottom:10px}
+#note{position:absolute;right:56px;font-size:27px;color:rgba(244,240,232,.74);text-shadow:0 0 14px #000,0 0 5px #000}
+</style></head><body><canvas id="gl"></canvas><div id="shade"></div><div id="side"></div><canvas id="ov" width="1920" height="1080"></canvas>
+<div class="ln bm it" id="a1">Three small digits.</div><div class="ln bm it" id="a2">One wrong one spoils the box.</div>
+<div class="f" id="f0">2.00</div><div class="f" id="f1">2.25</div><div class="f" id="f2">2.50</div><div class="f" id="f3">3.15</div><div class="f" id="f4">4.00</div>
+<div class="ln bm it" id="b1">Five types. One look.</div>
+<div class="ln" id="c1" style="right:176px;top:984px;font-size:42px;padding:4px 6px 10px 0">One phone camera, built to check every box</div>
+<div class="ln cp" id="d1">Labels, while they move</div><div class="ln bm wd" id="d2">Read</div>
+<div class="ln cp" id="e1" style="bottom:300px">A real phone picture, read by the app</div><div class="ln bm wd" id="e2" style="font-size:230px">2.25 MFD</div>
+<div class="ln cp" id="g1" style="left:1000px;bottom:132px;font-size:40px">Fifty, under</div><div class="ln cp" id="g1b" style="left:1000px;bottom:80px;font-size:40px">loose wires</div><div class="ln bm wd" id="g2">Count</div><div class="nm" id="n">0</div><div class="ln cp" id="g3" style="left:1000px;bottom:132px;font-size:40px">The real box,</div><div class="ln cp" id="g3b" style="left:1000px;bottom:80px;font-size:40px">counted by the app</div>
+<div class="ln cp" id="h1">Does the sticker match?</div><div class="ln bm wd" id="h2">Check</div><div class="ln bm rt" id="h3" style="bottom:196px">2.50 MFD</div><div class="ln bm rt" id="h4" style="bottom:44px">50 pieces</div>
+<div class="ln cp" id="i1">One clear answer, live from the phone</div><div class="ln bm wd" id="i2">Decide</div>
+<div class="ln sm" id="j0" style="left:1204px;top:196px">360 moving, blurred labels</div>
+<div class="ln big" id="j1" style="top:290px;color:#4fe06e">281</div><div class="ln sm" id="j2" style="left:1540px;top:392px">read right</div>
+<div class="ln big" id="j3" style="top:492px;color:#ffc04a">79</div><div class="ln sm" id="j4" style="left:1540px;top:594px">sent to a person</div>
+<div class="ln big" id="j5" style="top:694px">0</div><div class="ln sm" id="j6" style="left:1540px;top:796px">read wrong</div>
+<div class="f" id="k0" style="font-size:92px">Pass</div><div class="f" id="k1" style="font-size:92px">Stop</div><div class="f" id="k2" style="font-size:92px">Ask a person</div>
+<div class="ln" id="l1" style="right:176px;top:984px;font-size:42px;padding:4px 6px 10px 0">Python, PyTorch, YOLO26, PP-OCRv6, OpenCV, FastAPI</div>
+<div id="note"></div><div id="flash" style="position:absolute;inset:0;background:#fffaf0;opacity:0"></div>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script><script src="a/gsap.min.js"></script><script src="a/data.js"></script><script type="module">
+const $=s=>document.querySelector(s);await Promise.all(['500 100px BM','italic 500 100px BM','500 40px B'].map(f=>document.fonts.load(f)));
+const w=await import('./world.js'),{ss,mix}=w;
+const CUTS=window.CUTS=[[0,4.8,'macro','','3D animation',.9],[4.8,8.4,'five','','3D animation',.5],[8.4,9.6,'flip','','',0],[9.6,14.4,'title','','',0],[14.4,21.6,'belt','','3D animation',.8],[21.6,24,'photo','cap','Real phone picture',1],[24,31.2,'box','','3D animation',1],[31.2,33.6,'photo','box','Real photo',1],[33.6,38.4,'photo','sticker','Real phone picture',1],[38.4,45.6,'screen','','Screen recording of the app',1],[45.6,50.4,'field','','Simulated belt, real labels',0],[50.4,55.2,'trio','','',0],[55.2,55.5,'flip','','',0,.3],[55.5,55.8,'tips','','',0],[55.8,56.1,'belt','','',0,2.9],[56.1,56.4,'five','','',0,2.75],[56.4,56.7,'box','','',0,3.4],[56.7,57,'photo','box','',0,.28],[57,57.3,'screen','','',0,6.35],[57.3,57.6,'trio','','',0,2.5],[57.6,62.4,'end','','',0]];
+export const END=62.4;
+document.querySelectorAll('.ln').forEach(e=>{e.innerHTML=[...e.textContent].map(c=>`<i>${c}</i>`).join('')});
+const tl=gsap.timeline({paused:true}),show=(q,t,d=.85,s=.02)=>{tl.set(q,{visibility:'visible'},t);tl.fromTo(q+' i',{yPercent:118},{yPercent:0,duration:d,stagger:s,ease:'power4.out'},t)},gone=(q,t)=>tl.set(q,{visibility:'hidden'},t),hide=(q,t)=>{tl.to(q+' i',{yPercent:-118,duration:.32,stagger:.008,ease:'power3.in'},t)};
+show('#a1',.55);hide('#a1',2.35);gone('#a1',3.1);show('#a2',2.95);gone('#a2',4.8);
+for(let i=0;i<5;i++)tl.set('#f'+i,{visibility:'visible'},4.8+i*.6).fromTo('#f'+i,{autoAlpha:0},{autoAlpha:1,duration:.4},4.8+i*.6+.02).set('#f'+i,{visibility:'hidden'},8.4);
+show('#b1',7.2,.7,.014);gone('#b1',8.4);show('#c1',10.9,.8,.008);gone('#c1',14.4);
+show('#d2',14.55,.9,.05);show('#d1',15,.7,.008);gone('#d1,#d2',21.6);
+show('#e2',22.65,.6,.03);show('#e1',21.85,.6,.006);gone('#e1,#e2',24);
+show('#g2',24.1,.9,.05);show('#g1',24.6,.7,.008);show('#g1b',24.7,.7,.008);gone('#g1,#g1b',31.2);gone('#g2,#n',33.6);show('#g3',31.35,.6,.006);show('#g3b',31.45,.6,.006);gone('#g3,#g3b',33.6);tl.set('#n',{visibility:'visible'},24).fromTo('#n',{color:'#f4f0e8'},{color:'#4fe06e',duration:.25},31.95);
+show('#h2',33.75,.9,.05);show('#h1',34.1,.7,.008);show('#h3',35.05,.7,.03);show('#h4',36.25,.7,.03);gone('#h1,#h2,#h3,#h4',38.4);
+show('#i2',38.6,.9,.05);show('#i1',39,.7,.008);gone('#i1',43.2);gone('#i2',45.6);
+show('#j0',45.9,.7,.008);show('#j1',46.8,.7,.05);show('#j2',47,.6,.012);show('#j3',48,.7,.05);show('#j4',48.2,.6,.012);show('#j5',49.2,.7,.05);show('#j6',49.4,.6,.012);for(let i=0;i<7;i++)gone('#j'+i,50.4);
+for(let i=0;i<3;i++)tl.fromTo('#k'+i,{autoAlpha:0},{autoAlpha:1,duration:.5},50.4+i*1.2+.05).set('#k'+i,{visibility:'hidden'},55.2);
+show('#l1',58.3,.9,.008);tl.set({},{},END);
+const g=$('#ov').getContext('2d'),G='#4fe06e',at=(p,q,k)=>[mix(p[0],q[0],k),mix(p[1],q[1],k)];
+const frame4=(P,k,col,lw,a)=>{const c=[0,1].map(j=>P.reduce((s,p)=>s+p[j],0)/4),Q=P.map(p=>[c[0]+(p[0]-c[0])*k,c[1]+(p[1]-c[1])*k]);g.globalAlpha=a;g.strokeStyle=col;g.lineWidth=lw;g.lineCap='square';g.lineJoin='miter';for(let i=0;i<4;i++){const p=Q[i],n=Q[(i+1)%4],b=Q[(i+3)%4],e=(q,d)=>{const L=Math.hypot(q[0]-p[0],q[1]-p[1]);return at(p,q,d/L)};g.beginPath();g.moveTo(...e(b,44));g.lineTo(...p);g.lineTo(...e(n,44));g.stroke()}g.globalAlpha=1;return Q};
+window.frame=async(T,n=20)=>{const c=CUTS.find(c=>T<c[1])||CUTS.at(-1),t=T-c[0]+(c[6]||0),cut=T-c[0],[,,name,arg]=c,o={n,arg};tl.seek(T,false);
+ $('#note').textContent=c[4];$('#note').style.top=['macro','five','belt','screen'].includes(name)?'1004px':'46px';$('#side').style.opacity=name=='field'?ss(-.2,.9,t):0;$('#shade').style.opacity=c[5];$('#shade').style.transform=name=='screen'?'scaleY(1.22)':'none';
+ if(name=='screen')await w.screenFrame(Math.floor(27+t*30));if(name=='photo'){w.marks(arg,t);o.streak=.2}
+ const fl=c[6]!==undefined||name=='tips'?.16*Math.exp(-cut*20):name=='photo'?1.25*Math.exp(-cut*13):name=='title'||name=='end'?1.1*Math.exp(-cut*15):0;$('#flash').style.opacity=Math.min(1,fl<.004?0:fl);
+ if(name=='flip'&&t>=1.05)o.fade=0;if(name=='title'){o.gain=1+1.2*Math.exp(-t*7)}if(name=='screen'&&t>=2.4)o.gain=1+.7*Math.exp(-(t-2.4)*6);
+ if(name=='macro')o.fade=ss(-.5,.35,t);if(name=='end')o.fade=1-ss(3.4,4.7,t);if(name=='five'||name=='trio')o.fade=1;
+ w.draw(name,t,o);if(name=='end')$('#l1').style.opacity=o.fade;
+ g.clearRect(0,0,1920,1080);
+ if(name=='five')for(let i=0;i<5;i++){const[x,y]=w.fiveAt(i);$('#f'+i).style.left=x+'px';$('#f'+i).style.top=y+34+'px'}
+ if(name=='trio')for(let i=0;i<3;i++){const[x,y]=w.trioAt(i);$('#k'+i).style.left=x+'px';$('#k'+i).style.top=y+40+'px'}
+ if(name=='flip'&&t<1.05){const a=t%.15;frame4(w.digits(),1+.10*Math.exp(-a*30),'#14161a',9,1)}
+ if(name=='belt')w.beltCaps.forEach((h,i)=>{const a=t-w.ARRIVE(i);if(a<-.32||a>1.02)return;const on=a>=0,P=w.corners(h),k=on?1+.10*Math.exp(-a*16):1+.35*(1-ss(-.32,0,a)),v=on?1-ss(.72,1.02,a):ss(-.32,-.1,a)*.8,Q=frame4(P,k,on?G:'#f4f0e8',on?8:4,v);if(on){const y=(1-Math.min(1,a/.16))**3*26;g.globalAlpha=v*Math.min(1,a/.1);g.font='500 74px BM';const s=h.n+' MFD',W=g.measureText(s).width,x=Q[0][0]+(Q[1][0]-Q[0][0])*.5-W/2,yy=Math.min(Q[0][1],Q[1][1])-34+y;g.shadowColor='#000';g.shadowBlur=22;g.fillStyle=G;g.fillText(s,x,yy);g.shadowBlur=0;g.globalAlpha=1}});
+ if(name=='box'||arg=='box'){let k=50;if(name=='box'){k=0;while(k<50&&t>=w.dropAt(k))k++}$('#n').textContent=k}
+ gpu()};
+window.END=END;window.ready=1;
+</script></body></html>
